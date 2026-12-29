@@ -1,0 +1,33 @@
+# lapdock.conf — usb_video_watcher.sh 設定テンプレート
+# このファイルを /etc/lapdock.conf にコピーするか、
+# usb_video_watcher.sh をスクリプトと同じディレクトリで実行する。
+# シェルから source で読み込める KEY="VALUE" 形式。
+
+# Bluetooth HID として公開するデバイス名
+BT_DEVICE_NAME="Linux Lapdock"
+
+# 使用する BlueZ アダプタ名
+BT_ADAPTER="hci0"
+
+# ローカル操作へ脱出トグルする evdev キーコード (カンマ区切り)
+# 97=RightCtrl, 1=Esc
+ESCAPE_KEYS="97,1"
+
+# USB テザリング (RNDIS/NCM) インターフェース名の正規表現
+# Android: usb0 系 / Linux テザリング: enx*, enp*u* 等に対処
+USB_IFACE_PATTERN="^(usb[0-9]+|enx[0-9a-f]+|enp.*u.*)$"
+
+# インターフェース監視間隔（秒）
+POLL_INTERVAL="2"
+
+# 映像受信 URL テンプレート（{HOST} がスマホ側ゲートウェイ IP に置換される）
+VIDEO_URL_TEMPLATE="http://{HOST}:8080/stream.mjpeg"
+
+# 映像ビューア起動コマンド（{URL} が展開後の URL に置換される）
+VIEWER_CMD="mpv --fs --no-cache --untimed --profile=low-latency --no-demuxer-thread {URL}"
+
+# NetworkManager で USB テザリング接続に ipv4.never-default yes /
+# ipv6.never-default yes を自動適用するか (1=有効, 0=無効)
+# 有効にすると Wi-Fi 側のデフォルトルートが維持され、スマホへの
+# ルートはインターフェース ローカルのみになる。
+NM_SET_NEVER_DEFAULT="1"
