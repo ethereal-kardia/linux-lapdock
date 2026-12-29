@@ -10,9 +10,11 @@ INSTALL_DIR="/opt/linux-lapdock"
 CONF_DEST="/etc/lapdock.conf"
 DRY_RUN=0
 UNINSTALL=0
+HEADLESS=0
 
 HID_UNIT="/etc/systemd/system/linux-lapdock-hid.service"
-VIDEO_UNIT="/etc/systemd/user/linux-lapdock-video.service"
+VIDEO_USER_UNIT="/etc/systemd/user/linux-lapdock-video.service"
+VIDEO_SYS_UNIT="/etc/systemd/system/linux-lapdock-video.service"
 DROPIN="/etc/systemd/system/bluetooth.service.d/lapdock.conf"
 DROPIN_DIR="/etc/systemd/system/bluetooth.service.d"
 
@@ -24,6 +26,8 @@ Usage: ./install.sh [options]
 
 Options:
   -h, --help    Show this help message and exit
+  --headless    Install for GUI-less (Ubuntu Server) environments using
+                DRM/KMS direct output and a system systemd service
   --dry-run     Print the planned actions and generated unit contents
                 without making any changes (runnable as non-root)
   --uninstall   Remove installed systemd units, BlueZ drop-in and
@@ -111,6 +115,24 @@ WantedBy=graphical-session.target
 EOF
 }
 
+video_sys_unit_content() {
+  cat <<'EOF'
+[Unit]
+Description=Linux Lapdock USB Video Watcher (Headless DRM/KMS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/linux-lapdock/usb_video_watcher.sh --config /etc/lapdock.conf
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
 require_root() {
   if [[ $DRY_RUN -eq 0 && $EUID -ne 0 ]]; then
     echo "Error: root privileges are required." >&2
@@ -137,6 +159,9 @@ do_install() {
     echo "    $CONF_DEST already exists; keeping it unchanged."
   else
     run_cmd cp "$SCRIPT_DIR/lapdock.conf.example" "$CONF_DEST"
+    if [[ $HEADLESS -eq 1 ]]; then
+      run_cmd sed -i 's|^VIEWER_CMD="mpv --fs |VIEWER_CMD="mpv --vo=gpu --gpu-context=drm |' "$CONF_DEST"
+    fi
   fi
 
   echo "==> Step 4/7: BlueZ drop-in ($DROPIN)"
@@ -145,15 +170,26 @@ do_install() {
   echo "==> Step 5/7: system unit ($HID_UNIT)"
   write_unit "$HID_UNIT" "$(hid_unit_content)"
 
-  echo "==> Step 6/7: user unit ($VIDEO_UNIT)"
-  write_unit "$VIDEO_UNIT" "$(video_unit_content)"
+  if [[ $HEADLESS -eq 1 ]]; then
+    echo "==> Step 6/7: headless system unit ($VIDEO_SYS_UNIT)"
+    write_unit "$VIDEO_SYS_UNIT" "$(video_sys_unit_content)"
+  else
+    echo "==> Step 6/7: user unit ($VIDEO_USER_UNIT)"
+    write_unit "$VIDEO_USER_UNIT" "$(video_unit_content)"
+  fi
 
   echo "==> Step 7/7: reloading systemd and enabling services"
   run_cmd systemctl daemon-reload
   run_cmd systemctl restart bluetooth.service
   run_cmd systemctl enable --now linux-lapdock-hid.service
 
-  if [[ $DRY_RUN -eq 1 ]]; then
+  if [[ $HEADLESS -eq 1 ]]; then
+    run_cmd systemctl enable --now linux-lapdock-video.service
+    if [[ $DRY_RUN -eq 0 ]]; then
+      echo
+      echo "Headless install complete. Both HID and DRM/KMS video watcher services are enabled."
+    fi
+  elif [[ $DRY_RUN -eq 1 ]]; then
     echo "[DRY-RUN] as a normal user: systemctl --user daemon-reload && systemctl --user enable --now linux-lapdock-video.service"
   else
     echo
@@ -163,12 +199,16 @@ do_install() {
 }
 
 do_uninstall() {
-  echo "==> Stopping and disabling linux-lapdock-hid.service"
-  run_cmd systemctl disable --now linux-lapdock-hid.service
+  echo "==> Stopping and disabling system services"
+  run_cmd systemctl disable --now linux-lapdock-hid.service || true
+  if [[ -f "$VIDEO_SYS_UNIT" || $DRY_RUN -eq 1 ]]; then
+    run_cmd systemctl disable --now linux-lapdock-video.service || true
+  fi
 
   echo "==> Removing systemd units and BlueZ drop-in"
   run_cmd rm -f "$HID_UNIT"
-  run_cmd rm -f "$VIDEO_UNIT"
+  run_cmd rm -f "$VIDEO_USER_UNIT"
+  run_cmd rm -f "$VIDEO_SYS_UNIT"
   run_cmd rm -f "$DROPIN"
   run_cmd rmdir "$DROPIN_DIR" 2>/dev/null || true
 
@@ -187,6 +227,9 @@ do_uninstall() {
 main() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --headless)
+        HEADLESS=1
+        ;;
       --dry-run)
         DRY_RUN=1
         ;;

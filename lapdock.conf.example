@@ -41,6 +41,10 @@ VIEWER_CMD="mpv --fs --no-cache --untimed --profile=low-latency --no-demuxer-thr
 # [プリセット3: WebRTC / ブラウザ配信 (Chromium Kiosk)]
 # VIDEO_URL_TEMPLATE="http://{HOST}:8080/"
 # VIEWER_CMD="chromium --kiosk --app={URL}"
+#
+# [プリセット4: GUI なし Ubuntu Server (DRM/KMS 直接出力)]
+# VIDEO_URL_TEMPLATE="http://{HOST}:8080/stream.mjpeg"
+# VIEWER_CMD="mpv --vo=gpu --gpu-context=drm --no-cache --untimed --profile=low-latency --no-demuxer-thread {URL}"
 
 # NetworkManager で USB テザリング接続に ipv4.never-default yes /
 # ipv6.never-default yes を自動適用するか (1=有効, 0=無効)
