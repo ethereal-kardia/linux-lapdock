@@ -15,6 +15,7 @@ HEADLESS=0
 HID_UNIT="/etc/systemd/system/linux-lapdock-hid.service"
 VIDEO_USER_UNIT="/etc/systemd/user/linux-lapdock-video.service"
 VIDEO_SYS_UNIT="/etc/systemd/system/linux-lapdock-video.service"
+STANDBY_UNIT="/etc/systemd/system/linux-lapdock-standby.service"
 DROPIN="/etc/systemd/system/bluetooth.service.d/lapdock.conf"
 DROPIN_DIR="/etc/systemd/system/bluetooth.service.d"
 
@@ -133,6 +134,30 @@ WantedBy=multi-user.target
 EOF
 }
 
+standby_unit_content() {
+  cat <<'EOF'
+[Unit]
+Description=Linux Lapdock Standby Dashboard on tty1
+After=systemd-user-sessions.service linux-lapdock-hid.service linux-lapdock-video.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/opt/linux-lapdock/standby_ui.sh --config /etc/lapdock.conf
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
 require_root() {
   if [[ $DRY_RUN -eq 0 && $EUID -ne 0 ]]; then
     echo "Error: root privileges are required." >&2
@@ -151,8 +176,9 @@ do_install() {
   run_cmd cp "$SCRIPT_DIR/bt_hid_server.py" "$INSTALL_DIR/bt_hid_server.py"
   run_cmd cp "$SCRIPT_DIR/hid_codec.py" "$INSTALL_DIR/hid_codec.py"
   run_cmd cp "$SCRIPT_DIR/usb_video_watcher.sh" "$INSTALL_DIR/usb_video_watcher.sh"
+  run_cmd cp "$SCRIPT_DIR/standby_ui.sh" "$INSTALL_DIR/standby_ui.sh"
   run_cmd cp "$SCRIPT_DIR/lapdock.conf.example" "$INSTALL_DIR/lapdock.conf.example"
-  run_cmd chmod +x "$INSTALL_DIR/bt_hid_server.py" "$INSTALL_DIR/usb_video_watcher.sh"
+  run_cmd chmod +x "$INSTALL_DIR/bt_hid_server.py" "$INSTALL_DIR/usb_video_watcher.sh" "$INSTALL_DIR/standby_ui.sh"
 
   echo "==> Step 3/7: configuration file"
   if [[ -f "$CONF_DEST" ]]; then
@@ -171,8 +197,9 @@ do_install() {
   write_unit "$HID_UNIT" "$(hid_unit_content)"
 
   if [[ $HEADLESS -eq 1 ]]; then
-    echo "==> Step 6/7: headless system unit ($VIDEO_SYS_UNIT)"
+    echo "==> Step 6/7: headless system units ($VIDEO_SYS_UNIT, $STANDBY_UNIT)"
     write_unit "$VIDEO_SYS_UNIT" "$(video_sys_unit_content)"
+    write_unit "$STANDBY_UNIT" "$(standby_unit_content)"
   else
     echo "==> Step 6/7: user unit ($VIDEO_USER_UNIT)"
     write_unit "$VIDEO_USER_UNIT" "$(video_unit_content)"
@@ -185,9 +212,11 @@ do_install() {
 
   if [[ $HEADLESS -eq 1 ]]; then
     run_cmd systemctl enable --now linux-lapdock-video.service
+    run_cmd systemctl disable --now getty@tty1.service || true
+    run_cmd systemctl enable --now linux-lapdock-standby.service
     if [[ $DRY_RUN -eq 0 ]]; then
       echo
-      echo "Headless install complete. Both HID and DRM/KMS video watcher services are enabled."
+      echo "Headless install complete. HID, DRM/KMS video watcher, and tty1 standby UI are enabled."
     fi
   elif [[ $DRY_RUN -eq 1 ]]; then
     echo "[DRY-RUN] as a normal user: systemctl --user daemon-reload && systemctl --user enable --now linux-lapdock-video.service"
@@ -204,11 +233,16 @@ do_uninstall() {
   if [[ -f "$VIDEO_SYS_UNIT" || $DRY_RUN -eq 1 ]]; then
     run_cmd systemctl disable --now linux-lapdock-video.service || true
   fi
+  if [[ -f "$STANDBY_UNIT" || $DRY_RUN -eq 1 ]]; then
+    run_cmd systemctl disable --now linux-lapdock-standby.service || true
+    run_cmd systemctl enable getty@tty1.service || true
+  fi
 
   echo "==> Removing systemd units and BlueZ drop-in"
   run_cmd rm -f "$HID_UNIT"
   run_cmd rm -f "$VIDEO_USER_UNIT"
   run_cmd rm -f "$VIDEO_SYS_UNIT"
+  run_cmd rm -f "$STANDBY_UNIT"
   run_cmd rm -f "$DROPIN"
   run_cmd rmdir "$DROPIN_DIR" 2>/dev/null || true
 
