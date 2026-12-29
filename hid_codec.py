@@ -20,7 +20,7 @@ HID_REPORT_DESCRIPTOR_HEX = (
     "05010906a1018501"
     "050719e029e715002501750195088102"
     "950175088103"
-    "95067508150025650507190029658100"
+    "95067508150026ff00050719002aff008100"
     "c0"
     "05010902a10185020901a100"
     "05091901290315002501950375018102"
@@ -101,9 +101,18 @@ KEY_MAP = {
     # F1-F12
     59: 0x3A, 60: 0x3B, 61: 0x3C, 62: 0x3D, 63: 0x3E, 64: 0x3F,
     65: 0x40, 66: 0x41, 67: 0x42, 68: 0x43, 87: 0x44, 88: 0x45,
-    # Nav
+    # Nav & System
+    99: 0x46, 70: 0x47, 119: 0x48,
     110: 0x49, 102: 0x4A, 104: 0x4B, 111: 0x4C, 107: 0x4D,
     109: 0x4E, 106: 0x4F, 105: 0x50, 108: 0x51, 103: 0x52,
+    127: 0x65,  # KEY_COMPOSE / Application
+    # JIS (ThinkPad JP layout: ろ, カタカナひらがな, ￥, 変換, 無変換, 全角/半角)
+    89: 0x87,   # KEY_RO -> International1
+    93: 0x88,   # KEY_KATAKANAHIRAGANA -> International2
+    124: 0x89,  # KEY_YEN -> International3
+    92: 0x8A,   # KEY_HENKAN -> International4
+    94: 0x8B,   # KEY_MUHENKAN -> International5
+    85: 0x35,   # KEY_ZENKAKUHANKAKU -> Grave/Tilde (半角/全角)
 }
 
 

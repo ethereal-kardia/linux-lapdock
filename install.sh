@@ -83,8 +83,9 @@ Type=simple
 Environment="BT_DEVICE_NAME=Linux Lapdock"
 Environment="BT_ADAPTER=hci0"
 Environment="ESCAPE_KEYS=97,1"
+Environment="MOUSE_SCALE=1.0"
 EnvironmentFile=-/etc/lapdock.conf
-ExecStart=/usr/bin/python3 /opt/linux-lapdock/bt_hid_server.py --name "${BT_DEVICE_NAME}" --adapter "${BT_ADAPTER}" --escape-keys "${ESCAPE_KEYS}"
+ExecStart=/usr/bin/python3 /opt/linux-lapdock/bt_hid_server.py --name "${BT_DEVICE_NAME}" --adapter "${BT_ADAPTER}" --escape-keys "${ESCAPE_KEYS}" --mouse-scale "${MOUSE_SCALE}"
 Restart=on-failure
 RestartSec=3
 

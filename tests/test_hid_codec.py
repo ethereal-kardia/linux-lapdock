@@ -159,6 +159,25 @@ class TestKeyboardState(unittest.TestCase):
             bytes([0xA1, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0]),
         )
 
+    def test_jis_keys_mapping_and_report(self):
+        """ThinkPad JIS キー (ろ/カタカナひらがな/￥/変換/無変換/全角半角) が正しく HID コード化される。"""
+        jis_expected = {
+            89: 0x87,
+            93: 0x88,
+            124: 0x89,
+            92: 0x8A,
+            94: 0x8B,
+            85: 0x35,
+        }
+        for evdev_code, hid_code in jis_expected.items():
+            self.kb.reset()
+            self.assertTrue(self.kb.update_key(evdev_code, True))
+            report = self.kb.to_hid_report()
+            self.assertEqual(report[4], hid_code)
+        # Descriptor が 0xFF まで許容する 2-byte Logical/Usage Max を含むこと
+        self.assertIn("26ff00", HID_REPORT_DESCRIPTOR_HEX)
+        self.assertIn("2aff00", HID_REPORT_DESCRIPTOR_HEX)
+
 
 class TestMouseState(unittest.TestCase):
     """MouseState のボタン・移動・ホイールのレポート生成を確認する。"""

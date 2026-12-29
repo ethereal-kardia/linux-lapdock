@@ -13,6 +13,9 @@ BT_ADAPTER="hci0"
 # 97=RightCtrl, 1=Esc
 ESCAPE_KEYS="97,1"
 
+# TrackPoint / マウスのポインタ移動量倍率 (デフォルト 1.0)
+MOUSE_SCALE="1.0"
+
 # USB テザリング (RNDIS/NCM) インターフェース名の正規表現
 # Android: usb0 系 / Linux テザリング: enx*, enp*u* 等に対処
 USB_IFACE_PATTERN="^(usb[0-9]+|enx[0-9a-f]+|enp.*u.*)$"
@@ -25,6 +28,19 @@ VIDEO_URL_TEMPLATE="http://{HOST}:8080/stream.mjpeg"
 
 # 映像ビューア起動コマンド（{URL} が展開後の URL に置換される）
 VIEWER_CMD="mpv --fs --no-cache --untimed --profile=low-latency --no-demuxer-thread {URL}"
+
+# --- 配信アプリ別プリセット例 (必要に応じて上の2行を差し替え) ---
+# [プリセット1: ScreenStream (HTTP MJPEG / デフォルト)]
+# VIDEO_URL_TEMPLATE="http://{HOST}:8080/stream.mjpeg"
+# VIEWER_CMD="mpv --fs --no-cache --untimed --profile=low-latency --no-demuxer-thread {URL}"
+#
+# [プリセット2: RTSP 配信アプリ (低遅延 H.264)]
+# VIDEO_URL_TEMPLATE="rtsp://{HOST}:8554/screen"
+# VIEWER_CMD="mpv --fs --no-cache --untimed --profile=low-latency --rtsp-transport=udp {URL}"
+#
+# [プリセット3: WebRTC / ブラウザ配信 (Chromium Kiosk)]
+# VIDEO_URL_TEMPLATE="http://{HOST}:8080/"
+# VIEWER_CMD="chromium --kiosk --app={URL}"
 
 # NetworkManager で USB テザリング接続に ipv4.never-default yes /
 # ipv6.never-default yes を自動適用するか (1=有効, 0=無効)

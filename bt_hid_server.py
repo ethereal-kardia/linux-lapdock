@@ -3,6 +3,7 @@
 """Bluetooth HID サーバー: evdev 入力 → L2CAP 経由 HID レポート転送。"""
 
 import argparse
+import logging
 import selectors
 import signal
 import socket
@@ -16,21 +17,93 @@ from hid_codec import (
     build_sdp_record,
 )
 
+LOG = logging.getLogger("lapdock-hid")
 INT_PATH = "/org/bluez/linux_lapdock_hid"
 PSCtrl_PSM, PDMI_PSM = 17, 19  # 制御チャネル / 割り込み(レポート)チャネル
 EV_SYN, EV_KEY, EV_REL = 0, 1, 2
 REL_X, REL_Y, REL_WHEEL = 0, 1, 8
+
 
 def parse_args() -> argparse.Namespace:
     """コマンドライン引数を解析する。"""
     ap = argparse.ArgumentParser(description="Bluetooth HID サーバー (lapdock)")
     ap.add_argument("--name", default="Linux Lapdock", help="Bluetooth デバイス名")
     ap.add_argument("--adapter", default="hci0", help="BlueZ アダプタ名")
-    ap.add_argument("--escape-keys", default="97,1",
-                    help="脱出キー keycode 集合 (カンマ区切り, デフォルト 97,1)")
-    ap.add_argument("--list-devices", action="store_true",
-                    help="入力デバイス一覧を表示して終了")
+    ap.add_argument(
+        "--escape-keys",
+        default="97,1",
+        help="脱出キー keycode 集合 (カンマ区切り, デフォルト 97,1)",
+    )
+    ap.add_argument(
+        "--mouse-scale",
+        type=float,
+        default=1.0,
+        help="ポインタ移動量の感度倍率 (デフォルト 1.0)",
+    )
+    ap.add_argument(
+        "--discoverable",
+        action="store_true",
+        help="起動時に Bluetooth アダプタを Discoverable にする",
+    )
+    ap.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="入力デバイス一覧を表示して終了",
+    )
     return ap.parse_args()
+
+
+def scale_delta(value: int, scale: float) -> int:
+    """ポインタ移動量に感度倍率を適用する (非ゼロ入力の極小移動も符号を維持)。"""
+    if value == 0:
+        return 0
+    scaled = int(round(value * scale))
+    if scaled == 0 and scale > 0:
+        return 1 if value > 0 else -1
+    return scaled
+
+
+def handle_control_packet(c_ctrl, data: bytes) -> bool:
+    """PSM 17 制御チャネルの HID リクエストに応答する。継続可なら True。"""
+    if not data:
+        return False
+    header = data[0]
+    msg_type = header & 0xF0
+    param = header & 0x0F
+    if msg_type == 0x10:  # HID_CONTROL
+        if param == 0x05:  # VIRTUAL_CABLE_UNPLUG
+            LOG.info("Received VIRTUAL_CABLE_UNPLUG from host")
+            return False
+        return True
+    # SET_PROTOCOL (0x70), SET_IDLE (0x90), SET_REPORT (0x50) 等へ SUCCESS を返す
+    c_ctrl.send(b"\x00")
+    return True
+
+
+def configure_adapter(adapter: str, device_name: str, discoverable: bool):
+    """BlueZ アダプタを Powered / Pairable / Alias 設定する。"""
+    try:
+        import dbus
+
+        bus = dbus.SystemBus()
+        props = dbus.Interface(
+            bus.get_object("org.bluez", f"/org/bluez/{adapter}"),
+            "org.freedesktop.DBus.Properties",
+        )
+        props.Set("org.bluez.Adapter1", "Powered", dbus.Boolean(True))
+        props.Set("org.bluez.Adapter1", "Pairable", dbus.Boolean(True))
+        props.Set("org.bluez.Adapter1", "Alias", dbus.String(device_name))
+        if discoverable:
+            props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
+        LOG.info(
+            "Adapter %s configured (alias=%s, discoverable=%s)",
+            adapter,
+            device_name,
+            discoverable,
+        )
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Failed to configure BlueZ adapter %s: %s", adapter, exc)
+
 
 def register_hid_profile(device_name: str):
     """BlueZ に HID プロファイル (SDP レコード) を登録する。"""
@@ -40,17 +113,24 @@ def register_hid_profile(device_name: str):
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()
-    manager = dbus.Interface(bus.get_object("org.bluez", "/org/bluez"),
-                             "org.bluez.ProfileManager1")
-    manager.RegisterProfile(INT_PATH, HID_UUID, {
-        "ServiceRecord": build_sdp_record(device_name),
-        "Role": "server",
-        "RequireAuthentication": False,
-        "RequireAuthorization": False,
-    })
+    manager = dbus.Interface(
+        bus.get_object("org.bluez", "/org/bluez"),
+        "org.bluez.ProfileManager1",
+    )
+    manager.RegisterProfile(
+        INT_PATH,
+        HID_UUID,
+        {
+            "ServiceRecord": build_sdp_record(device_name),
+            "Role": "server",
+            "RequireAuthentication": False,
+            "RequireAuthorization": False,
+        },
+    )
+
 
 def discover_input_devices():
-    """evdev から キーボード/ポインタDevice のリストを返す (仮想系は除外)。"""
+    """evdev からキーボード/ポインタ Device のリストを返す (仮想系は除外)。"""
     import evdev
 
     keyboards, pointers = [], []
@@ -68,7 +148,10 @@ def discover_input_devices():
             keyboards.append(dev)
         elif EV_REL in caps and (REL_X in caps[EV_REL] or REL_Y in caps[EV_REL]):
             pointers.append(dev)  # REL_X/REL_Y を持つ -> ポインタ
+        else:
+            dev.close()
     return keyboards, pointers
+
 
 def set_grab(devices, grab: bool):
     """全デバイスの grab/ungrab を try/except で安全に実行する。"""
@@ -78,7 +161,23 @@ def set_grab(devices, grab: bool):
         except OSError:
             pass
 
-def forward_session(c_intr, devices, escape_codes: set):
+
+def close_devices(devices):
+    """全デバイスの FD を安全にクローズする。"""
+    for dev in devices:
+        try:
+            dev.close()
+        except OSError:
+            pass
+
+
+def forward_session(
+    c_intr,
+    devices,
+    escape_codes: set,
+    c_ctrl=None,
+    mouse_scale: float = 1.0,
+):
     """割り込みソケット c_intr 経由で入力イベントを HID レポート転送する。"""
     kbd, mouse = KeyboardState(), MouseState()
     pressed_raw: set = set()
@@ -90,9 +189,18 @@ def forward_session(c_intr, devices, escape_codes: set):
         sel = selectors.DefaultSelector()
         for dev in devices:
             sel.register(dev.fd, selectors.EVENT_READ, dev)
+        if c_ctrl is not None and c_ctrl.fileno() >= 0:
+            sel.register(c_ctrl, selectors.EVENT_READ, "ctrl")
         try:
-            while True:
+            running = True
+            while running:
                 for key, _ in sel.select():
+                    if key.data == "ctrl":
+                        data = c_ctrl.recv(64)
+                        if not handle_control_packet(c_ctrl, data):
+                            running = False
+                            break
+                        continue
                     dev = key.data
                     try:
                         events = dev.read()
@@ -110,6 +218,10 @@ def forward_session(c_intr, devices, escape_codes: set):
                                 mouse.reset()
                                 c_intr.send(kbd.to_hid_report())
                                 c_intr.send(mouse.to_hid_report())
+                                LOG.info(
+                                    "Input mode switched: %s",
+                                    "REMOTE (phone)" if grabbed else "LOCAL (ubuntu)",
+                                )
                                 continue
                             if grabbed:
                                 if ev.code in MODIFIER_MAP or ev.code in KEY_MAP:
@@ -128,7 +240,9 @@ def forward_session(c_intr, devices, escape_codes: set):
                         elif ev.type == EV_SYN:
                             # 移動/ホイール蓄積を SYN で一括送信
                             if grabbed and (dx or dy or wheel):
-                                c_intr.send(mouse.to_hid_report(dx, dy, wheel))
+                                sdx = scale_delta(dx, mouse_scale)
+                                sdy = scale_delta(dy, mouse_scale)
+                                c_intr.send(mouse.to_hid_report(sdx, sdy, wheel))
                                 dx = dy = wheel = 0
         finally:
             sel.close()
@@ -136,6 +250,8 @@ def forward_session(c_intr, devices, escape_codes: set):
         pass  # セッション終了 (ソケットクローズ/切断)
     finally:
         set_grab(devices, False)
+        close_devices(devices)
+
 
 def serve_forever(args):
     """L2CAP をリッスンし、接続ごとに forward_session を繰り返す。"""
@@ -147,32 +263,59 @@ def serve_forever(args):
 
     signal.signal(signal.SIGINT, handler)
     signal.signal(signal.SIGTERM, handler)
+    configure_adapter(args.adapter, args.name, args.discoverable)
     register_hid_profile(args.name)
     escape_codes = {int(k) for k in args.escape_keys.split(",")}
 
-    def make_socket(psm):
+    def make_socket(psm, timeout_sec):
         """指定 PSM の L2CAP SOCK_SEQPACKET ソケットを listen まで準備する。"""
         s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind((socket.BDADDR_ANY, psm))
         s.listen(1)
+        s.settimeout(timeout_sec)
         return s
 
-    s_ctrl = make_socket(PSCtrl_PSM)
-    s_intr = make_socket(PDMI_PSM)
+    s_ctrl = make_socket(PSCtrl_PSM, 1.0)
+    s_intr = make_socket(PDMI_PSM, 5.0)
+    LOG.info("Waiting for Bluetooth HID connection on PSM %d/%d...", PSCtrl_PSM, PDMI_PSM)
 
-    while not stop:
-        c_ctrl, _ = s_ctrl.accept()
-        c_intr, _ = s_intr.accept()
-        keyboards, pointers = discover_input_devices()
-        try:
-            forward_session(c_intr, keyboards + pointers, escape_codes)
-        finally:
-            c_intr.close()
-            c_ctrl.close()
+    try:
+        while not stop:
+            try:
+                c_ctrl, addr = s_ctrl.accept()
+            except socket.timeout:
+                continue
+            try:
+                c_intr, _ = s_intr.accept()
+            except socket.timeout:
+                c_ctrl.close()
+                continue
+            LOG.info("Client connected: %s", addr)
+            keyboards, pointers = discover_input_devices()
+            try:
+                forward_session(
+                    c_intr,
+                    keyboards + pointers,
+                    escape_codes,
+                    c_ctrl=c_ctrl,
+                    mouse_scale=args.mouse_scale,
+                )
+            finally:
+                c_intr.close()
+                c_ctrl.close()
+                LOG.info("Client disconnected")
+    finally:
+        s_intr.close()
+        s_ctrl.close()
+
 
 def main():
     """エントリーポイント: --list-devices なら一覧表示、でなければ常駐。"""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] [lapdock-hid] %(message)s",
+    )
     args = parse_args()
     if args.list_devices:
         keyboards, pointers = discover_input_devices()
@@ -182,8 +325,10 @@ def main():
             print(f"[pointer]  {dev.path} {dev.name}")
         if not keyboards and not pointers:
             print("入力デバイスが見つかりません")
+        close_devices(keyboards + pointers)
         return
     serve_forever(args)
+
 
 if __name__ == "__main__":
     main()

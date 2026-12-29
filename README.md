@@ -30,7 +30,9 @@ flowchart LR
 | `usb_video_watcher.sh` | USB テザリング IF 監視・`never-default` 自動設定・`mpv` 自動起動/停止 |
 | `install.sh` | Ubuntu 向けワンコマンドインストーラ（`--dry-run`, `--uninstall` 対応） |
 | `lapdock.conf.example` | `/etc/lapdock.conf` 用設定テンプレート |
-| `tests/test_hid_codec.py` | `hid_codec.py` 単体テスト (26 tests) |
+| `tests/test_hid_codec.py` | `hid_codec.py` 単体テスト (JIS キー対応含む 27 tests) |
+| `tests/test_bt_hid_server.py` | `bt_hid_server.py` 制御チャネル・脱出トグル・感度テスト (6 tests) |
+| `tests/test_scripts.py` | `usb_video_watcher.sh` / `install.sh` 検証テスト (5 tests) |
 
 ## セットアップ手順 (Ubuntu 側)
 
@@ -51,7 +53,7 @@ systemctl --user enable --now linux-lapdock-video.service
 
 ## スマホ側の準備と使い方
 
-1. Bluetooth 設定で `Linux Lapdock` とペアリング
+1. Bluetooth 設定で `Linux Lapdock` とペアリング（初回ペアリングで見つからない場合は `sudo python3 /opt/linux-lapdock/bt_hid_server.py --discoverable` または `bluetoothctl discoverable on`）
 2. USB-C ケーブルで接続し、USB テザリングを ON
 3. スマホ側で画面ミラーリング/配信アプリ（例: ScreenStream 等の HTTP MJPEG / RTSP 配信）を起動すると、Ubuntu 側で自動フルスクリーン表示
 4. 脱出ホットキー: `RightCtrl + Esc` でローカル Ubuntu 操作とスマホ操作をトグル切替
