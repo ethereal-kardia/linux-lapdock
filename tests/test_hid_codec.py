@@ -243,6 +243,21 @@ class TestMouseState(unittest.TestCase):
         self.assertEqual(report[2], 0x00)
         self.assertEqual(report[3:], b"\x00\x00\x00")
 
+    def test_side_and_extra_buttons(self):
+        """5ボタンマウス (BTN_SIDE=戻る / BTN_EXTRA=進む) のビットを確認する。"""
+        self.assertTrue(self.ms.update_button(275, True))  # BTN_SIDE
+        self.assertTrue(self.ms.update_button(276, True))  # BTN_EXTRA
+        self.assertEqual(self.ms.to_hid_report()[2], 0x08 | 0x10)
+        self.assertIn("05091901290515002501950575018102", HID_REPORT_DESCRIPTOR_HEX)
+
+    def test_keypad_keys_for_naga(self):
+        """Razer Naga V2 等のテンキー入力 (KP1..KP0/KPENTER) が HID 化される。"""
+        kb = KeyboardState()
+        for ev_code, hid_code in ((79, 0x59), (82, 0x62), (96, 0x58), (74, 0x56)):
+            kb.reset()
+            self.assertTrue(kb.update_key(ev_code, True))
+            self.assertEqual(kb.to_hid_report()[4], hid_code)
+
 
 if __name__ == "__main__":
     unittest.main()

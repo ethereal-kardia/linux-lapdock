@@ -7,6 +7,7 @@ import logging
 import selectors
 import signal
 import socket
+import time
 
 from hid_codec import (
     HID_UUID,
@@ -129,12 +130,15 @@ def register_hid_profile(device_name: str):
     )
 
 
-def discover_input_devices():
+def discover_input_devices(exclude_paths=None):
     """evdev からキーボード/ポインタ Device のリストを返す (仮想系は除外)。"""
     import evdev
 
+    excluded = exclude_paths or set()
     keyboards, pointers = [], []
     for path in evdev.list_devices():
+        if path in excluded:
+            continue
         try:
             dev = evdev.InputDevice(path)
         except OSError:
@@ -144,7 +148,9 @@ def discover_input_devices():
             dev.close()
             continue
         caps = dev.capabilities()
-        if EV_KEY in caps and 30 in caps[EV_KEY]:  # KEY_A を持つ -> キーボード
+        key_caps = caps.get(EV_KEY, ())
+        # KEY_A(30) / KEY_1(2) / KEY_KP1(79) のいずれかを持てばキーボード/サイドキーとみなす
+        if 30 in key_caps or 2 in key_caps or 79 in key_caps:
             keyboards.append(dev)
         elif EV_REL in caps and (REL_X in caps[EV_REL] or REL_Y in caps[EV_REL]):
             pointers.append(dev)  # REL_X/REL_Y を持つ -> ポインタ
@@ -177,12 +183,17 @@ def forward_session(
     escape_codes: set,
     c_ctrl=None,
     mouse_scale: float = 1.0,
+    rescan_fn=None,
+    rescan_interval: float = 1.0,
 ):
     """割り込みソケット c_intr 経由で入力イベントを HID レポート転送する。"""
     kbd, mouse = KeyboardState(), MouseState()
     pressed_raw: set = set()
     grabbed = True
     dx = dy = wheel = 0
+    devices = list(devices)
+    active_paths = {getattr(dev, "path", id(dev)) for dev in devices}
+    last_scan = time.monotonic()
 
     try:
         set_grab(devices, True)
@@ -194,7 +205,27 @@ def forward_session(
         try:
             running = True
             while running:
-                for key, _ in sel.select():
+                timeout = rescan_interval if rescan_fn is not None else None
+                ready = sel.select(timeout=timeout)
+                if rescan_fn is not None and (time.monotonic() - last_scan) >= rescan_interval:
+                    last_scan = time.monotonic()
+                    try:
+                        new_devs = rescan_fn(set(active_paths))
+                    except Exception as exc:  # noqa: BLE001
+                        LOG.warning("Hotplug rescan error: %s", exc)
+                        new_devs = []
+                    for ndev in new_devs:
+                        npath = getattr(ndev, "path", id(ndev))
+                        if npath in active_paths:
+                            close_devices([ndev])
+                            continue
+                        if grabbed:
+                            set_grab([ndev], True)
+                        sel.register(ndev.fd, selectors.EVENT_READ, ndev)
+                        devices.append(ndev)
+                        active_paths.add(npath)
+                        LOG.info("Hotplug added: %s (%s)", npath, getattr(ndev, "name", "unknown"))
+                for key, _ in ready:
                     if key.data == "ctrl":
                         data = c_ctrl.recv(64)
                         if not handle_control_packet(c_ctrl, data):
@@ -205,6 +236,17 @@ def forward_session(
                     try:
                         events = dev.read()
                     except OSError:
+                        # USB 抜去等で読めなくなったデバイスを安全に除去して継続
+                        dpath = getattr(dev, "path", id(dev))
+                        try:
+                            sel.unregister(dev.fd)
+                        except (KeyError, ValueError):
+                            pass
+                        if dev in devices:
+                            devices.remove(dev)
+                        active_paths.discard(dpath)
+                        close_devices([dev])
+                        LOG.info("Hotplug removed: %s", dpath)
                         continue
                     for ev in events:
                         if ev.type == EV_KEY:
@@ -293,6 +335,10 @@ def serve_forever(args):
                 continue
             LOG.info("Client connected: %s", addr)
             keyboards, pointers = discover_input_devices()
+            def _rescan_new(exclude_paths):
+                k, p = discover_input_devices(exclude_paths=exclude_paths)
+                return k + p
+
             try:
                 forward_session(
                     c_intr,
@@ -300,6 +346,7 @@ def serve_forever(args):
                     escape_codes,
                     c_ctrl=c_ctrl,
                     mouse_scale=args.mouse_scale,
+                    rescan_fn=_rescan_new,
                 )
             finally:
                 c_intr.close()

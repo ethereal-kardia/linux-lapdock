@@ -11,13 +11,16 @@ import bt_hid_server
 class FakeInputDevice:
     """pipe ベースのフェイク evdev デバイス。"""
 
-    def __init__(self, event_batches):
+    def __init__(self, event_batches, path="/dev/input/event0", name="Fake Device", unplug_after=False):
         self._r, self._w = os.pipe()
         self.fd = self._r
+        self.path = path
+        self.name = name
         self._batches = list(event_batches)
+        self._unplug_after = unplug_after
         self.grab_history = []
         self.closed = False
-        if self._batches:
+        if self._batches or self._unplug_after:
             os.write(self._w, b"1")
 
     def grab(self):
@@ -28,8 +31,12 @@ class FakeInputDevice:
 
     def read(self):
         os.read(self._r, 1)
-        batch = self._batches.pop(0) if self._batches else []
-        if self._batches:
+        if not self._batches:
+            if self._unplug_after:
+                raise OSError(19, "No such device")
+            return []
+        batch = self._batches.pop(0)
+        if self._batches or self._unplug_after:
             os.write(self._w, b"1")
         return batch
 
@@ -163,6 +170,79 @@ class TestForwardSession(unittest.TestCase):
         self.assertEqual(dev.grab_history[0], True)
         self.assertEqual(dev.grab_history[-1], False)
         self.assertTrue(dev.closed)
+
+    def test_hotplug_add_and_remove_naga_mouse(self):
+        """セッション中に 2.4GHz USB マウス (Naga V2) を後から挿して入力し、抜去しても落ちない。"""
+        import threading
+        import time
+
+        intr_srv, intr_cli = socket.socketpair()
+        ctrl_srv, ctrl_cli = socket.socketpair()
+        intr_cli.settimeout(1.0)
+        ctrl_cli.settimeout(1.0)
+
+        # 初期デバイスは空（後から Naga V2 が挿さる想定）
+        naga_dev = FakeInputDevice(
+            [
+                # BTN_SIDE(275) 押下 + KP1(79) 押下 のあと ENODEV で抜去される
+                [
+                    _ev(bt_hid_server.EV_KEY, 275, 1),
+                    _ev(bt_hid_server.EV_KEY, 79, 1),
+                ],
+            ],
+            path="/dev/input/event99",
+            name="Razer Naga V2 HyperSpeed",
+            unplug_after=True,
+        )
+        added_once = False
+
+        def fake_rescan(excluded):
+            nonlocal added_once
+            if not added_once and "/dev/input/event99" not in excluded:
+                added_once = True
+                return [naga_dev]
+            return []
+
+        def peer_ctrl():
+            time.sleep(0.15)
+            ctrl_cli.send(b"\x15")  # VIRTUAL_CABLE_UNPLUG で終了
+
+        t = threading.Thread(target=peer_ctrl)
+        t.start()
+        try:
+            bt_hid_server.forward_session(
+                intr_srv,
+                [],
+                escape_codes={97, 1},
+                c_ctrl=ctrl_srv,
+                mouse_scale=1.0,
+                rescan_fn=fake_rescan,
+                rescan_interval=0.02,
+            )
+        finally:
+            t.join(timeout=2.0)
+            intr_srv.close()
+            ctrl_srv.close()
+
+        received = b""
+        intr_cli.settimeout(0.1)
+        while True:
+            try:
+                chunk = intr_cli.recv(1024)
+                if not chunk:
+                    break
+                received += chunk
+            except socket.timeout:
+                break
+        intr_cli.close()
+        ctrl_cli.close()
+
+        # ホットプラグ追加された Naga V2 の BTN_SIDE (0x08) と KP1 (0x59) が送信されること
+        self.assertIn(bytes([0xA1, 0x02, 0x08, 0, 0, 0]), received)
+        self.assertIn(bytes([0xA1, 0x01, 0x00, 0x00, 0x59, 0, 0, 0, 0, 0]), received)
+        # 抜去 (ENODEV) 時に安全にクローズされていること
+        self.assertTrue(naga_dev.closed)
+        self.assertIn(True, naga_dev.grab_history)
 
 
 if __name__ == "__main__":

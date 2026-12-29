@@ -23,8 +23,8 @@ HID_REPORT_DESCRIPTOR_HEX = (
     "95067508150026ff00050719002aff008100"
     "c0"
     "05010902a10185020901a100"
-    "05091901290315002501950375018102"
-    "950175058103"
+    "05091901290515002501950575018102"
+    "950175038103"
     "05010930093109381581257f750895038106"
     "c0c0"
 )
@@ -113,6 +113,10 @@ KEY_MAP = {
     92: 0x8A,   # KEY_HENKAN -> International4
     94: 0x8B,   # KEY_MUHENKAN -> International5
     85: 0x35,   # KEY_ZENKAKUHANKAKU -> Grave/Tilde (半角/全角)
+    # Keypad / Numpad (Razer Naga V2 12-button side grid Numpad mode)
+    69: 0x53, 98: 0x54, 55: 0x55, 74: 0x56, 78: 0x57, 96: 0x58,
+    79: 0x59, 80: 0x5A, 81: 0x5B, 75: 0x5C, 76: 0x5D, 77: 0x5E,
+    71: 0x5F, 72: 0x60, 73: 0x61, 82: 0x62, 83: 0x63,
 }
 
 
@@ -183,8 +187,8 @@ class MouseState:
     """マウスのボタン状態を管理し、HID マウスレポートを生成するクラス。"""
 
     # evdev ボタンコード -> HID ボタンビット
-    # 272=BTN_LEFT, 273=BTN_MIDDLE, 274=BTN_RIGHT
-    BUTTON_MAP = {272: 0x01, 273: 0x02, 274: 0x04}
+    # 272=BTN_LEFT, 273=BTN_MIDDLE, 274=BTN_RIGHT, 275=BTN_SIDE(戻る), 276=BTN_EXTRA(進む)
+    BUTTON_MAP = {272: 0x01, 273: 0x02, 274: 0x04, 275: 0x08, 276: 0x10}
 
     def __init__(self):
         """全ボタン離しの状態で初期化する。"""
