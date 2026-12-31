@@ -4,14 +4,17 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.ExecutorService
+import kotlin.math.abs
 
 object TitleBarLayout {
     fun computeBarRect(
@@ -32,6 +35,51 @@ object TitleBarLayout {
     }
 }
 
+sealed class DragDropOutcome {
+    data class Snap(val action: String) : DragDropOutcome()
+    data class Move(val newBounds: WorkAreaRect) : DragDropOutcome()
+}
+
+object TitleBarDragPlanner {
+    fun planDrop(
+        dropX: Int,
+        dropY: Int,
+        startBounds: WorkAreaRect,
+        dx: Int,
+        dy: Int,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+        edgeThresholdPx: Int = 48,
+    ): DragDropOutcome {
+        if (dropX <= workArea.left + edgeThresholdPx) {
+            return DragDropOutcome.Snap("LEFT")
+        }
+        if (dropX >= workArea.right - edgeThresholdPx) {
+            return DragDropOutcome.Snap("RIGHT")
+        }
+        if (dropY <= workArea.top + (edgeThresholdPx / 2).coerceAtLeast(16)) {
+            return DragDropOutcome.Snap("MAXIMIZE")
+        }
+
+        val w = startBounds.width.coerceAtMost(workArea.width).coerceAtLeast(240)
+        val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
+        val maxH = (workArea.bottom - safeTop).coerceAtLeast(160)
+        val h = startBounds.height.coerceAtMost(maxH).coerceAtLeast(160)
+
+        val newLeft = (startBounds.left + dx).coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
+        val newTop = (startBounds.top + dy).coerceIn(safeTop, (workArea.bottom - h).coerceAtLeast(safeTop))
+        return DragDropOutcome.Move(WorkAreaRect(newLeft, newTop, newLeft + w, newTop + h))
+    }
+
+    fun isMaximized(bounds: WorkAreaRect, workArea: WorkAreaRect, titleBarHeightPx: Int, tolerancePx: Int = 48): Boolean {
+        val safeTop = workArea.top + titleBarHeightPx.coerceAtLeast(0)
+        return abs(bounds.left - workArea.left) <= tolerancePx &&
+            abs(bounds.top - safeTop) <= tolerancePx &&
+            abs(bounds.right - workArea.right) <= tolerancePx &&
+            abs(bounds.bottom - workArea.bottom) <= tolerancePx
+    }
+}
+
 class TitleBarOverlayManager(
     private val serviceContext: Context,
     private val displayContext: Context,
@@ -44,7 +92,12 @@ class TitleBarOverlayManager(
         val view: LinearLayout,
         val titleView: TextView,
         var lastRect: WorkAreaRect,
+        var lastTaskBounds: WorkAreaRect,
+        var lastWorkArea: WorkAreaRect,
+        var lastTitleBarHeightPx: Int,
         var lastFocused: Boolean,
+        var isDragging: Boolean = false,
+        var lastTapMs: Long = 0L,
     )
 
     private val entries = LinkedHashMap<Int, BarEntry>()
@@ -68,12 +121,15 @@ class TitleBarOverlayManager(
 
             val existing = entries[task.taskId]
             if (existing == null) {
-                val created = createEntry(task, barRect)
+                val created = createEntry(task, barRect, state.workArea, titleBarHeightPx)
                 if (created != null) {
                     entries[task.taskId] = created
                 }
             } else {
-                if (existing.lastRect != barRect) {
+                existing.lastTaskBounds = task.bounds
+                existing.lastWorkArea = state.workArea
+                existing.lastTitleBarHeightPx = titleBarHeightPx
+                if (!existing.isDragging && existing.lastRect != barRect) {
                     val lp = buildLayoutParams(barRect)
                     runCatching { windowManager.updateViewLayout(existing.view, lp) }
                     existing.lastRect = barRect
@@ -100,7 +156,12 @@ class TitleBarOverlayManager(
         entries.clear()
     }
 
-    private fun createEntry(task: DesktopTask, rect: WorkAreaRect): BarEntry? {
+    private fun createEntry(
+        task: DesktopTask,
+        rect: WorkAreaRect,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+    ): BarEntry? {
         val density = displayContext.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt().coerceAtLeast(1)
 
@@ -118,11 +179,103 @@ class TitleBarOverlayManager(
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             gravity = Gravity.CENTER_VERTICAL
-            setOnClickListener {
-                ioExecutor.execute { client.focusTask(task.taskId) }
-            }
         }
         root.addView(titleView)
+
+        val entry = BarEntry(
+            view = root,
+            titleView = titleView,
+            lastRect = rect,
+            lastTaskBounds = task.bounds,
+            lastWorkArea = workArea,
+            lastTitleBarHeightPx = titleBarHeightPx,
+            lastFocused = task.focused,
+        )
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var startBarLeft = rect.left
+        var startBarTop = rect.top
+        var startTaskBounds = task.bounds
+
+        titleView.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startBarLeft = entry.lastRect.left
+                    startBarTop = entry.lastRect.top
+                    startTaskBounds = entry.lastTaskBounds
+                    entry.isDragging = false
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (!entry.isDragging && (abs(dx) > 10 || abs(dy) > 10)) {
+                        entry.isDragging = true
+                    }
+                    if (entry.isDragging) {
+                        val previewRect = WorkAreaRect(
+                            left = startBarLeft + dx,
+                            top = startBarTop + dy,
+                            right = startBarLeft + dx + entry.lastRect.width,
+                            bottom = startBarTop + dy + entry.lastRect.height,
+                        )
+                        runCatching { windowManager.updateViewLayout(root, buildLayoutParams(previewRect)) }
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (entry.isDragging) {
+                        entry.isDragging = false
+                        val outcome = TitleBarDragPlanner.planDrop(
+                            dropX = event.rawX.toInt(),
+                            dropY = event.rawY.toInt(),
+                            startBounds = startTaskBounds,
+                            dx = dx,
+                            dy = dy,
+                            workArea = entry.lastWorkArea,
+                            titleBarHeightPx = entry.lastTitleBarHeightPx,
+                        )
+                        when (outcome) {
+                            is DragDropOutcome.Snap -> {
+                                client.requestSnapViaEtherealWindow(serviceContext, displayId, task.taskId, outcome.action)
+                            }
+                            is DragDropOutcome.Move -> {
+                                ioExecutor.execute { client.resizeTask(task.taskId, outcome.newBounds) }
+                            }
+                        }
+                    } else {
+                        val now = SystemClock.uptimeMillis()
+                        if (now - entry.lastTapMs <= 350L) {
+                            entry.lastTapMs = 0L
+                            val isMax = TitleBarDragPlanner.isMaximized(
+                                entry.lastTaskBounds,
+                                entry.lastWorkArea,
+                                entry.lastTitleBarHeightPx,
+                            )
+                            client.requestSnapViaEtherealWindow(
+                                serviceContext,
+                                displayId,
+                                task.taskId,
+                                if (isMax) "RESTORE" else "MAXIMIZE",
+                            )
+                        } else {
+                            entry.lastTapMs = now
+                            ioExecutor.execute { client.focusTask(task.taskId) }
+                        }
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
 
         fun addBtn(symbol: String, textColor: Int, onClick: () -> Unit) {
             val btn = TextView(displayContext).apply {
@@ -147,7 +300,17 @@ class TitleBarOverlayManager(
             ioExecutor.execute { client.minimizeTask(task.taskId) }
         }
         addBtn("□", btnColor) {
-            client.requestSnapViaEtherealWindow(serviceContext, displayId, task.taskId, "MAXIMIZE")
+            val isMax = TitleBarDragPlanner.isMaximized(
+                entry.lastTaskBounds,
+                entry.lastWorkArea,
+                entry.lastTitleBarHeightPx,
+            )
+            client.requestSnapViaEtherealWindow(
+                serviceContext,
+                displayId,
+                task.taskId,
+                if (isMax) "RESTORE" else "MAXIMIZE",
+            )
         }
         addBtn("✕", Color.parseColor("#F08080")) {
             ioExecutor.execute { client.closeTask(task.taskId) }
@@ -160,7 +323,7 @@ class TitleBarOverlayManager(
             true
         }.getOrDefault(false)
         if (!added) return null
-        return BarEntry(root, titleView, rect, task.focused)
+        return entry
     }
 
     private fun applyFocusStyle(root: View, titleView: TextView, focused: Boolean) {

@@ -101,6 +101,18 @@ class LapdockWindowMgrClient(
         JSONObject(body).optBoolean("ok", false)
     }.getOrDefault(false)
 
+    fun resizeTask(taskId: Int, bounds: WorkAreaRect): Boolean = runCatching {
+        val payload = JSONObject()
+            .put("taskId", taskId)
+            .put("left", bounds.left)
+            .put("top", bounds.top)
+            .put("right", bounds.right)
+            .put("bottom", bounds.bottom)
+            .toString()
+        val body = request("POST", "/task/resize", payload) ?: return false
+        JSONObject(body).optBoolean("ok", false)
+    }.getOrDefault(false)
+
     fun focusTask(taskId: Int): Boolean = postTaskId("/task/focus", taskId)
     fun minimizeTask(taskId: Int): Boolean = postTaskId("/task/minimize", taskId)
     fun closeTask(taskId: Int): Boolean = postTaskId("/task/close", taskId)

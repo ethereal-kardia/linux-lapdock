@@ -1,7 +1,9 @@
 package dev.ethereal.lapdock
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TitleBarLayoutTest {
@@ -80,5 +82,94 @@ class TitleBarLayoutTest {
             visible = true,
         )
         assertNull(result)
+    }
+
+    @Test
+    fun dragDrop_nearLeftEdge_snapsLeft() {
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 20,
+            dropY = 800,
+            startBounds = WorkAreaRect(100, 300, 1300, 1500),
+            dx = -80,
+            dy = 500,
+            workArea = WorkAreaRect(0, 0, 3840, 2400),
+            titleBarHeightPx = 48,
+        )
+        assertEquals(DragDropOutcome.Snap("LEFT"), outcome)
+    }
+
+    @Test
+    fun dragDrop_nearRightEdge_snapsRight() {
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 3810,
+            dropY = 800,
+            startBounds = WorkAreaRect(2000, 300, 3200, 1500),
+            dx = 80,
+            dy = 500,
+            workArea = WorkAreaRect(0, 0, 3840, 2400),
+            titleBarHeightPx = 48,
+        )
+        assertEquals(DragDropOutcome.Snap("RIGHT"), outcome)
+    }
+
+    @Test
+    fun dragDrop_nearTopEdge_snapsMaximize() {
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 1500,
+            dropY = 10,
+            startBounds = WorkAreaRect(500, 300, 1700, 1500),
+            dx = 0,
+            dy = -290,
+            workArea = WorkAreaRect(0, 0, 3840, 2400),
+            titleBarHeightPx = 48,
+        )
+        assertEquals(DragDropOutcome.Snap("MAXIMIZE"), outcome)
+    }
+
+    @Test
+    fun dragDrop_center_movesByDeltaAndClampsToWorkArea() {
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 1200,
+            dropY = 900,
+            startBounds = WorkAreaRect(500, 300, 1700, 1500),
+            dx = 120,
+            dy = 80,
+            workArea = WorkAreaRect(0, 0, 3840, 2400),
+            titleBarHeightPx = 48,
+        )
+        assertEquals(DragDropOutcome.Move(WorkAreaRect(620, 380, 1820, 1580)), outcome)
+
+        val clamped = TitleBarDragPlanner.planDrop(
+            dropX = 3700,
+            dropY = 2350,
+            startBounds = WorkAreaRect(3000, 1800, 3800, 2300),
+            dx = 900,
+            dy = 600,
+            workArea = WorkAreaRect(0, 0, 3840, 2400),
+            titleBarHeightPx = 48,
+        )
+        assertEquals(
+            DragDropOutcome.Move(WorkAreaRect(3040, 1900, 3840, 2400)),
+            clamped,
+        )
+    }
+
+    @Test
+    fun isMaximized_trueForFullBounds_falseForHalfWidth() {
+        val workArea = WorkAreaRect(0, 0, 3840, 2400)
+        assertTrue(
+            TitleBarDragPlanner.isMaximized(
+                bounds = WorkAreaRect(0, 48, 3840, 2400),
+                workArea = workArea,
+                titleBarHeightPx = 48,
+            )
+        )
+        assertFalse(
+            TitleBarDragPlanner.isMaximized(
+                bounds = WorkAreaRect(0, 48, 1920, 2400),
+                workArea = workArea,
+                titleBarHeightPx = 48,
+            )
+        )
     }
 }
