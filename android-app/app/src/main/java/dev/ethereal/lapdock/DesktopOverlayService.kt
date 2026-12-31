@@ -1,0 +1,706 @@
+package dev.ethereal.lapdock
+
+import android.app.ActivityOptions
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Display
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+class DesktopOverlayService : Service() {
+
+    companion object {
+        private const val CHANNEL_ID = "ethereal_desktop_overlay"
+        private const val NOTIF_ID = 2002
+        const val EXTRA_DISPLAY_ID = "display_id"
+    }
+
+    private data class LauncherApp(
+        val packageName: String,
+        val label: String,
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val client = LapdockWindowMgrClient()
+    private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+    private var targetDisplayId: Int = -1
+    private var displayCtx: Context? = null
+    private var displayWm: WindowManager? = null
+    private var displayWidth: Int = 3840
+    private var displayHeight: Int = 2400
+
+    private var taskbarRoot: LinearLayout? = null
+    private var appContainer: LinearLayout? = null
+    private var clockView: TextView? = null
+    private var batteryView: TextView? = null
+    private var statusDot: View? = null
+
+    private var startMenuView: View? = null
+    private var lastState: DesktopState? = null
+    private var cachedApps: List<LauncherApp> = emptyList()
+    private var prefsReceiverRegistered = false
+    private var pollingActive = false
+
+    private val prefsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DesktopPrefs.ACTION_PREFS_CHANGED) return
+            mainHandler.post { rebuildTaskbar() }
+        }
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (!pollingActive) return
+            ioExecutor.execute {
+                val st = client.fetchState(targetDisplayId)
+                mainHandler.post {
+                    lastState = st
+                    updateTaskbarState(st)
+                }
+            }
+            mainHandler.postDelayed(this, 600L)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+        startForeground(NOTIF_ID, buildNotification("Ethereal Desktop 待機中"))
+        if (!prefsReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                prefsReceiver,
+                IntentFilter(DesktopPrefs.ACTION_PREFS_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            prefsReceiverRegistered = true
+        }
+        ioExecutor.execute {
+            cachedApps = queryLauncherApps()
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val reqId = intent?.getIntExtra(EXTRA_DISPLAY_ID, -1) ?: -1
+        attachToVirtualDisplay(reqId)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        pollingActive = false
+        mainHandler.removeCallbacksAndMessages(null)
+        if (prefsReceiverRegistered) {
+            runCatching { unregisterReceiver(prefsReceiver) }
+            prefsReceiverRegistered = false
+        }
+        removeStartMenu()
+        removeTaskbar()
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun attachToVirtualDisplay(requestedDisplayId: Int) {
+        if (!Settings.canDrawOverlays(this)) return
+        val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        val display = if (requestedDisplayId > 0) {
+            dm.getDisplay(requestedDisplayId)
+        } else {
+            dm.displays
+                .filter { it.displayId != Display.DEFAULT_DISPLAY }
+                .maxByOrNull { it.displayId }
+        } ?: return
+
+        targetDisplayId = display.displayId
+        val size = Point()
+        @Suppress("DEPRECATION")
+        display.getRealSize(size)
+        displayWidth = if (size.x > 0) size.x else 3840
+        displayHeight = if (size.y > 0) size.y else 2400
+
+        displayCtx = createDisplayContext(display)
+        displayWm = displayCtx?.getSystemService(WINDOW_SERVICE) as? WindowManager
+
+        rebuildTaskbar()
+        if (!pollingActive) {
+            pollingActive = true
+            mainHandler.post(pollRunnable)
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        val density = displayCtx?.resources?.displayMetrics?.density ?: resources.displayMetrics.density
+        return (dp * density).toInt().coerceAtLeast(1)
+    }
+
+    private fun rebuildTaskbar() {
+        val ctx = displayCtx ?: return
+        val wm = displayWm ?: return
+        removeStartMenu()
+        removeTaskbar()
+
+        val pos = DesktopPrefs.taskbarPosition(this)
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this))
+        val autoHide = DesktopPrefs.taskbarAutoHide(this)
+        val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
+            dpToPx(DesktopPrefs.titleBarHeightDp(this))
+        } else {
+            0
+        }
+
+        val workArea = WorkAreaCalculator.compute(
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            position = pos,
+            taskbarSizePx = barPx,
+            autoHide = autoHide,
+        )
+        ioExecutor.execute {
+            client.postWorkArea(targetDisplayId, workArea, titleBarPx)
+        }
+
+        val isBottom = pos == TaskbarPosition.BOTTOM
+        val root = LinearLayout(ctx).apply {
+            orientation = if (isBottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.argb(236, 18, 23, 28))
+            setPadding(dpToPx(6), dpToPx(4), dpToPx(6), dpToPx(4))
+        }
+
+        val startBtn = TextView(ctx).apply {
+            text = "⊞"
+            textSize = 20f
+            setTextColor(Color.parseColor("#3FB8C9"))
+            gravity = Gravity.CENTER
+            val sz = dpToPx(40)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                if (isBottom) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
+            }
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(8))
+            setOnClickListener { toggleStartMenu() }
+            setOnLongClickListener {
+                showTaskbarContextMenu(this)
+                true
+            }
+            setOnGenericMotionListener { v, event ->
+                if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                    event.actionButton == MotionEvent.BUTTON_SECONDARY
+                ) {
+                    showTaskbarContextMenu(v)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        root.addView(startBtn)
+
+        val appsLinear = LinearLayout(ctx).apply {
+            orientation = if (isBottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
+        }
+        val scroller: View = if (isBottom) {
+            HorizontalScrollView(ctx).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(appsLinear)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            }
+        } else {
+            ScrollView(ctx).apply {
+                isVerticalScrollBarEnabled = false
+                addView(appsLinear)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+        }
+        root.addView(scroller)
+        appContainer = appsLinear
+
+        val tray = LinearLayout(ctx).apply {
+            orientation = if (isBottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(2))
+        }
+
+        val dot = View(ctx).apply {
+            val sz = dpToPx(8)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                if (isBottom) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
+            }
+            background = pillDrawable(Color.parseColor("#7AD4A6"), dpToPx(4))
+        }
+        statusDot = dot
+        tray.addView(dot)
+
+        val batt = TextView(ctx).apply {
+            text = "${readBatteryPct()}%"
+            textSize = 11f
+            setTextColor(Color.parseColor("#B8C5D0"))
+            gravity = Gravity.CENTER
+            setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(2))
+        }
+        batteryView = batt
+        tray.addView(batt)
+
+        val clk = TextView(ctx).apply {
+            text = timeFmt.format(Date())
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(2))
+        }
+        clockView = clk
+        tray.addView(clk)
+
+        val settingsBtn = TextView(ctx).apply {
+            text = "⚙"
+            textSize = 17f
+            setTextColor(Color.parseColor("#3FB8C9"))
+            gravity = Gravity.CENTER
+            val sz = dpToPx(34)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                if (isBottom) leftMargin = dpToPx(4) else topMargin = dpToPx(4)
+            }
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(6))
+            setOnClickListener { openDesktopSettingsOnLapdock() }
+        }
+        tray.addView(settingsBtn)
+        root.addView(tray)
+
+        val params = WindowManager.LayoutParams(
+            if (isBottom) WindowManager.LayoutParams.MATCH_PARENT else barPx,
+            if (isBottom) barPx else WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = if (isBottom) (Gravity.BOTTOM or Gravity.START) else (Gravity.START or Gravity.TOP)
+        }
+
+        runCatching {
+            wm.addView(root, params)
+            taskbarRoot = root
+            updateTaskbarState(lastState)
+        }
+    }
+
+    private fun updateTaskbarState(state: DesktopState?) {
+        clockView?.text = timeFmt.format(Date())
+        batteryView?.text = "${readBatteryPct()}%"
+        statusDot?.background = pillDrawable(
+            if (state != null) Color.parseColor("#7AD4A6") else Color.parseColor("#E06C60"),
+            dpToPx(4),
+        )
+        val container = appContainer ?: return
+        val ctx = displayCtx ?: return
+        container.removeAllViews()
+
+        val pinned = DesktopPrefs.pinnedPackages(this)
+        val runningByPkg = LinkedHashMap<String, DesktopTask>()
+        state?.tasks?.forEach { t ->
+            if (t.packageName.isNotEmpty() && !runningByPkg.containsKey(t.packageName)) {
+                runningByPkg[t.packageName] = t
+            }
+        }
+        val orderedPkgs = LinkedHashSet<String>().apply {
+            addAll(pinned)
+            addAll(runningByPkg.keys)
+        }
+
+        val isBottom = DesktopPrefs.taskbarPosition(this) == TaskbarPosition.BOTTOM
+        val iconBoxPx = dpToPx(38)
+        for (pkg in orderedPkgs) {
+            val task = runningByPkg[pkg]
+            val item = FrameLayout(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(iconBoxPx, iconBoxPx).apply {
+                    if (isBottom) {
+                        leftMargin = dpToPx(3)
+                        rightMargin = dpToPx(3)
+                    } else {
+                        topMargin = dpToPx(3)
+                        bottomMargin = dpToPx(3)
+                    }
+                }
+                val bgColor = when {
+                    task?.focused == true -> Color.parseColor("#355060")
+                    task != null -> Color.parseColor("#24303B")
+                    else -> Color.TRANSPARENT
+                }
+                background = pillDrawable(bgColor, dpToPx(8))
+            }
+
+            val iconView = ImageView(ctx).apply {
+                val pad = dpToPx(6)
+                setPadding(pad, pad, pad, pad)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val drawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
+                if (drawable != null) {
+                    setImageDrawable(drawable)
+                }
+            }
+            item.addView(iconView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+
+            if (task != null) {
+                val indicator = View(ctx).apply {
+                    setBackgroundColor(if (task.focused) Color.parseColor("#3FB8C9") else Color.parseColor("#8A97A3"))
+                }
+                val indParams = if (isBottom) {
+                    FrameLayout.LayoutParams(dpToPx(16), dpToPx(3), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                } else {
+                    FrameLayout.LayoutParams(dpToPx(3), dpToPx(16), Gravity.START or Gravity.CENTER_VERTICAL)
+                }
+                item.addView(indicator, indParams)
+            }
+
+            item.setOnClickListener {
+                removeStartMenu()
+                ioExecutor.execute {
+                    when {
+                        task == null -> client.launchApp(pkg, targetDisplayId)
+                        task.focused -> client.minimizeTask(task.taskId)
+                        else -> client.focusTask(task.taskId)
+                    }
+                }
+            }
+            item.setOnLongClickListener {
+                showAppItemContextMenu(it, pkg, task)
+                true
+            }
+            item.setOnGenericMotionListener { v, event ->
+                if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                    event.actionButton == MotionEvent.BUTTON_SECONDARY
+                ) {
+                    showAppItemContextMenu(v, pkg, task)
+                    true
+                } else {
+                    false
+                }
+            }
+            container.addView(item)
+        }
+    }
+
+    private fun showTaskbarContextMenu(anchor: View) {
+        val ctx = displayCtx ?: return
+        val pos = DesktopPrefs.taskbarPosition(this)
+        PopupMenu(ctx, anchor).apply {
+            menu.add(0, 1, 0, if (pos == TaskbarPosition.BOTTOM) "タスクバーを左 (縦) に移動" else "タスクバーを下 (横) に移動")
+            menu.add(0, 2, 1, "デスクトップ設定を開く")
+            menu.add(0, 3, 2, "EtherealWindow (スナップ設定) を開く")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> DesktopPrefs.setTaskbarPosition(
+                        this@DesktopOverlayService,
+                        if (pos == TaskbarPosition.BOTTOM) TaskbarPosition.LEFT else TaskbarPosition.BOTTOM,
+                    )
+                    2 -> openDesktopSettingsOnLapdock()
+                    3 -> openPackageOnLapdock("jp.kirin.ethereal.window")
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun showAppItemContextMenu(anchor: View, pkg: String, task: DesktopTask?) {
+        val ctx = displayCtx ?: return
+        val isPinned = DesktopPrefs.pinnedPackages(this).contains(pkg)
+        PopupMenu(ctx, anchor).apply {
+            if (task != null) {
+                menu.add(0, 10, 0, "左半分にスナップ (EtherealWindow)")
+                menu.add(0, 11, 1, "右半分にスナップ (EtherealWindow)")
+                menu.add(0, 12, 2, "最大化 (EtherealWindow)")
+                menu.add(0, 13, 3, "最小化")
+                menu.add(0, 14, 4, "閉じる")
+            } else {
+                menu.add(0, 15, 0, "起動")
+            }
+            menu.add(0, 16, 5, if (isPinned) "ピン留めを外す" else "タスクバーにピン留め")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    10 -> task?.let { client.requestSnapViaEtherealWindow(this@DesktopOverlayService, targetDisplayId, it.taskId, "LEFT") }
+                    11 -> task?.let { client.requestSnapViaEtherealWindow(this@DesktopOverlayService, targetDisplayId, it.taskId, "RIGHT") }
+                    12 -> task?.let { client.requestSnapViaEtherealWindow(this@DesktopOverlayService, targetDisplayId, it.taskId, "MAXIMIZE") }
+                    13 -> task?.let { ioExecutor.execute { client.minimizeTask(it.taskId) } }
+                    14 -> task?.let { ioExecutor.execute { client.closeTask(it.taskId) } }
+                    15 -> ioExecutor.execute { client.launchApp(pkg, targetDisplayId) }
+                    16 -> DesktopPrefs.togglePin(this@DesktopOverlayService, pkg)
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun toggleStartMenu() {
+        if (startMenuView != null) {
+            removeStartMenu()
+            return
+        }
+        val ctx = displayCtx ?: return
+        val wm = displayWm ?: return
+        if (cachedApps.isEmpty()) {
+            cachedApps = queryLauncherApps()
+        }
+
+        val panel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillDrawable(Color.argb(244, 22, 29, 36), dpToPx(12))
+            setPadding(dpToPx(12), dpToPx(12), dpToPx(12), dpToPx(12))
+        }
+
+        val searchBox = EditText(ctx).apply {
+            hint = "アプリを検索..."
+            setHintTextColor(Color.parseColor("#8A97A3"))
+            setTextColor(Color.WHITE)
+            setSingleLine(true)
+            background = pillDrawable(Color.parseColor("#12171C"), dpToPx(8))
+            setPadding(dpToPx(10), dpToPx(8), dpToPx(10), dpToPx(8))
+        }
+        panel.addView(searchBox, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dpToPx(8) })
+
+        val listContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(ctx).apply {
+            addView(listContainer)
+        }
+        panel.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dpToPx(360),
+        ))
+
+        var currentFiltered: List<LauncherApp> = cachedApps
+
+        fun renderList(query: String) {
+            val q = query.trim().lowercase(Locale.ROOT)
+            currentFiltered = if (q.isEmpty()) {
+                cachedApps
+            } else {
+                cachedApps.filter {
+                    it.label.lowercase(Locale.ROOT).contains(q) ||
+                        it.packageName.lowercase(Locale.ROOT).contains(q)
+                }
+            }
+            listContainer.removeAllViews()
+            currentFiltered.take(40).forEach { app ->
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dpToPx(8), dpToPx(6), dpToPx(8), dpToPx(6))
+                    setOnClickListener {
+                        removeStartMenu()
+                        ioExecutor.execute { client.launchApp(app.packageName, targetDisplayId) }
+                    }
+                }
+                val icon = ImageView(ctx).apply {
+                    val sz = dpToPx(24)
+                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply { rightMargin = dpToPx(10) }
+                    runCatching { setImageDrawable(packageManager.getApplicationIcon(app.packageName)) }
+                }
+                val label = TextView(ctx).apply {
+                    text = app.label
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                }
+                row.addView(icon)
+                row.addView(label)
+                listContainer.addView(row)
+            }
+        }
+
+        renderList("")
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderList(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        searchBox.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ENTER) {
+                currentFiltered.firstOrNull()?.let { first ->
+                    removeStartMenu()
+                    ioExecutor.execute { client.launchApp(first.packageName, targetDisplayId) }
+                }
+                true
+            } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                removeStartMenu()
+                true
+            } else {
+                false
+            }
+        }
+
+        val pos = DesktopPrefs.taskbarPosition(this)
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this))
+        val params = WindowManager.LayoutParams(
+            dpToPx(320),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            if (pos == TaskbarPosition.BOTTOM) {
+                gravity = Gravity.BOTTOM or Gravity.START
+                x = dpToPx(8)
+                y = barPx + dpToPx(6)
+            } else {
+                gravity = Gravity.TOP or Gravity.START
+                x = barPx + dpToPx(6)
+                y = dpToPx(8)
+            }
+        }
+
+        panel.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE) {
+                removeStartMenu()
+                true
+            } else {
+                false
+            }
+        }
+
+        runCatching {
+            wm.addView(panel, params)
+            startMenuView = panel
+        }
+    }
+
+    private fun removeStartMenu() {
+        val v = startMenuView ?: return
+        runCatching { displayWm?.removeView(v) }
+        startMenuView = null
+    }
+
+    private fun removeTaskbar() {
+        val v = taskbarRoot ?: return
+        runCatching { displayWm?.removeView(v) }
+        taskbarRoot = null
+        appContainer = null
+    }
+
+    private fun openDesktopSettingsOnLapdock() {
+        val intent = Intent(this, DesktopSettingsActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("display_id", targetDisplayId)
+        }
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()
+        } else {
+            null
+        }
+        runCatching { startActivity(intent, opts) }
+    }
+
+    private fun openPackageOnLapdock(pkg: String) {
+        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()
+        } else {
+            null
+        }
+        runCatching { startActivity(launch, opts) }
+    }
+
+    private fun queryLauncherApps(): List<LauncherApp> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(intent, 0)
+        }
+        return resolved
+            .map {
+                LauncherApp(
+                    packageName = it.activityInfo.packageName,
+                    label = it.loadLabel(packageManager).toString(),
+                )
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase(Locale.ROOT) }
+    }
+
+    private fun readBatteryPct(): Int {
+        val bm = getSystemService(BATTERY_SERVICE) as? BatteryManager ?: return 0
+        return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+    }
+
+    private fun pillDrawable(color: Int, radiusPx: Int): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radiusPx.toFloat()
+        }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Ethereal Desktop UI",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("EtherealLapdock Desktop")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setOngoing(true)
+            .build()
+}
