@@ -98,7 +98,34 @@ def test_build_labwc_command() -> None:
     assert "--display-ime-policy=local" in startup
     assert "--mouse=uhid" in startup
     assert "--keyboard=uhid" in startup
+    assert "--no-vd-system-decorations" in startup
     assert "/usr/bin/labwc -e" in startup
+
+    cmd_keep = srv.build_labwc_command(
+        scrcpy_bin="/usr/local/bin/scrcpy",
+        labwc_bin="/usr/bin/labwc",
+        labwc_config_dir="/etc/lapdock-labwc",
+        serial="R5CXB2E939E",
+        width=3840,
+        height=2400,
+        dpi=240,
+        bitrate="16M",
+        max_fps=60,
+        keep_vd_system_decorations=True,
+    )
+    startup_keep = cmd_keep[4]
+    assert "--no-vd-system-decorations" not in startup_keep
+    assert "--serial R5CXB2E939E" in startup_keep
+
+
+def test_parse_latest_scrcpy_display_id() -> None:
+    sample = (
+        "Display 25 name=\"scrcpy\"\n"
+        "Display 28 name=\"scrcpy\"\n"
+        "Display 3 name=\"sec_touchscreen\"\n"
+    )
+    assert srv.parse_latest_scrcpy_display_id(sample) == 28
+    assert srv.parse_latest_scrcpy_display_id("no virtual display") is None
 
 
 def test_input_association_syncer_deduplicates_and_rebinds_on_new_display() -> None:

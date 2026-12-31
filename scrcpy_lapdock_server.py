@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 _SCRCPY_UNIQUE_ID_RE = re.compile(r"virtual:com\.android\.shell,2000,scrcpy,(\d+)")
+_SCRCPY_DISPLAY_ID_RE = re.compile(r'Display\s+(\d+)\s+name="scrcpy"')
 _EVENTHUB_HEADER_RE = re.compile(r"^\s+\d+:\s+.+$")
 
 
@@ -68,6 +69,16 @@ def parse_latest_scrcpy_unique_id(dumpsys_display: str) -> Optional[str]:
         if num > best_num:
             best_num = num
             best_id = m.group(0)
+    return best_id
+
+
+def parse_latest_scrcpy_display_id(dumpsys_containers: str) -> Optional[int]:
+    """`dumpsys activity containers` から最大の scrcpy 仮想ディスプレイ ID を返す。"""
+    best_id: Optional[int] = None
+    for m in _SCRCPY_DISPLAY_ID_RE.finditer(dumpsys_containers):
+        did = int(m.group(1))
+        if best_id is None or did > best_id:
+            best_id = did
     return best_id
 
 
@@ -126,6 +137,7 @@ def build_labwc_command(
     dpi: int,
     bitrate: str,
     max_fps: int,
+    keep_vd_system_decorations: bool = False,
 ) -> list[str]:
     """scrcpy 終了時に labwc も自動終了させる起動コマンドを構築する。"""
     scrcpy_args = [
@@ -141,6 +153,8 @@ def build_labwc_command(
         "--mouse=uhid",
         "--keyboard=uhid",
     ]
+    if not keep_vd_system_decorations:
+        scrcpy_args.append("--no-vd-system-decorations")
     scrcpy_cmd = " ".join(shlex.quote(a) for a in scrcpy_args)
     exit_cmd = f"{shlex.quote(labwc_bin)} -e"
     startup_cmd = f"sh -c {shlex.quote(f'{scrcpy_cmd}; {exit_cmd}')}"
@@ -224,15 +238,71 @@ def _assoc_worker(
                 flush=True,
             )
 
+    configured_display_id: Optional[int] = None
     while not stop_event.is_set():
         try:
             disp_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "display"], timeout=10.0)
             inp_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "input"], timeout=10.0)
             if disp_res.returncode == 0 and inp_res.returncode == 0:
                 syncer.sync_once(serial, disp_res.stdout, inp_res.stdout, bind_fn)
+            cont_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "activity", "containers"], timeout=10.0)
+            if cont_res.returncode == 0:
+                did = parse_latest_scrcpy_display_id(cont_res.stdout)
+                if did is not None and did != configured_display_id:
+                    _run_cmd(
+                        [adb_bin, "-s", serial, "shell", "cmd", "window", "set-display-windowing-mode", "-d", str(did), "5"],
+                        timeout=10.0,
+                    )
+                    _run_cmd(
+                        [
+                            adb_bin, "-s", serial, "shell", "am", "start-foreground-service",
+                            "-n", "dev.ethereal.lapdock/.DesktopOverlayService",
+                            "--ei", "display_id", str(did),
+                        ],
+                        timeout=10.0,
+                    )
+                    configured_display_id = did
+                    print(f"[scrcpy-lapdock] Configured freeform + overlay for display {did}", flush=True)
         except Exception as exc:
             print(f"[scrcpy-lapdock] assoc sync warning: {exc}", file=sys.stderr, flush=True)
         stop_event.wait(poll_interval)
+
+
+def _window_mgr_worker(
+    adb_bin: str,
+    serial: str,
+    port: int,
+    stop_event: threading.Event,
+) -> None:
+    """S24 FE 側で WindowMgrServer (com.android.shell) を常駐維持する。"""
+    while not stop_event.is_set():
+        proc: Optional[subprocess.Popen[str]] = None
+        try:
+            _run_cmd([adb_bin, "-s", serial, "shell", "pkill", "-f", "WindowMgrServer"], timeout=5.0)
+            cmd = (
+                "CLASSPATH=/data/local/tmp/window_mgr.dex "
+                f"app_process / WindowMgrServer --port {int(port)}"
+            )
+            proc = subprocess.Popen(
+                [adb_bin, "-s", serial, "shell", cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            print(f"[scrcpy-lapdock] Started WindowMgrServer on port {port}", flush=True)
+            while not stop_event.is_set() and proc.poll() is None:
+                stop_event.wait(1.0)
+        except Exception as exc:
+            print(f"[scrcpy-lapdock] window_mgr warning: {exc}", file=sys.stderr, flush=True)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        if not stop_event.is_set():
+            stop_event.wait(2.0)
 
 
 def run_daemon(args: argparse.Namespace) -> int:
@@ -279,6 +349,15 @@ def run_daemon(args: argparse.Namespace) -> int:
             if push_res.returncode != 0:
                 print(f"[scrcpy-lapdock] dex push warning: {push_res.stderr.strip()}", file=sys.stderr, flush=True)
 
+        wm_dex_path = Path(args.window_mgr_dex_path)
+        wm_dex_ready = False
+        if wm_dex_path.exists():
+            wm_push = _run_cmd([args.adb_bin, "-s", serial, "push", str(wm_dex_path), "/data/local/tmp/window_mgr.dex"])
+            if wm_push.returncode == 0:
+                wm_dex_ready = True
+            else:
+                print(f"[scrcpy-lapdock] window_mgr dex push warning: {wm_push.stderr.strip()}", file=sys.stderr, flush=True)
+
         cmd = build_labwc_command(
             scrcpy_bin=args.scrcpy_bin,
             labwc_bin=args.labwc_bin,
@@ -289,6 +368,7 @@ def run_daemon(args: argparse.Namespace) -> int:
             dpi=args.dpi,
             bitrate=args.bitrate,
             max_fps=args.max_fps,
+            keep_vd_system_decorations=args.keep_vd_system_decorations,
         )
 
         syncer.reset()
@@ -298,16 +378,27 @@ def run_daemon(args: argparse.Namespace) -> int:
             args=(args.adb_bin, serial, args.poll_interval, assoc_stop, syncer),
             daemon=True,
         )
+        wm_thread: Optional[threading.Thread] = None
+        if wm_dex_ready:
+            wm_thread = threading.Thread(
+                target=_window_mgr_worker,
+                args=(args.adb_bin, serial, args.window_mgr_port, assoc_stop),
+                daemon=True,
+            )
 
         try:
             proc = subprocess.Popen(cmd)
             active_proc[0] = proc
             assoc_thread.start()
+            if wm_thread is not None:
+                wm_thread.start()
             proc.wait()
         finally:
             active_proc[0] = None
             assoc_stop.set()
             assoc_thread.join(timeout=3.0)
+            if wm_thread is not None:
+                wm_thread.join(timeout=3.0)
             syncer.reset()
 
         if not stop_all.is_set():
@@ -324,6 +415,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--labwc-bin", default="/usr/bin/labwc")
     parser.add_argument("--labwc-config-dir", default="/etc/lapdock-labwc")
     parser.add_argument("--dex-path", default="/opt/linux-lapdock/input_assoc.dex")
+    parser.add_argument("--window-mgr-dex-path", default="/opt/linux-lapdock/window_mgr.dex")
+    parser.add_argument("--window-mgr-port", type=int, default=27190)
+    parser.add_argument("--keep-vd-system-decorations", action="store_true")
     parser.add_argument("--resolution", default="")
     parser.add_argument("--dpi", type=int, default=240)
     parser.add_argument("--bitrate", default="16M")
