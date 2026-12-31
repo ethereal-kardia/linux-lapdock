@@ -72,6 +72,7 @@ class DesktopOverlayService : Service() {
     private var displayHeight: Int = 2400
 
     private var taskbarRoot: LinearLayout? = null
+    private var autoHideTriggerView: View? = null
     private var appContainer: LinearLayout? = null
     private var clockView: TextView? = null
     private var batteryView: TextView? = null
@@ -87,6 +88,11 @@ class DesktopOverlayService : Service() {
     private var pollingActive = false
 
     private val hideHudRunnable = Runnable { removeTaskSwitcherHud() }
+    private val autoHideCollapseRunnable = Runnable {
+        if (DesktopPrefs.taskbarAutoHide(this) && startMenuView == null) {
+            taskbarRoot?.visibility = View.GONE
+        }
+    }
 
     private val systemShortcutReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -175,6 +181,7 @@ class DesktopOverlayService : Service() {
         titleBarManager = null
         removeTaskSwitcherHud()
         removeStartMenu()
+        removeAutoHideTrigger()
         removeTaskbar()
         ioExecutor.shutdownNow()
         super.onDestroy()
@@ -229,7 +236,9 @@ class DesktopOverlayService : Service() {
     private fun rebuildTaskbar() {
         val ctx = displayCtx ?: return
         val wm = displayWm ?: return
+        mainHandler.removeCallbacks(autoHideCollapseRunnable)
         removeStartMenu()
+        removeAutoHideTrigger()
         removeTaskbar()
 
         val pos = DesktopPrefs.taskbarPosition(this)
@@ -371,11 +380,84 @@ class DesktopOverlayService : Service() {
             gravity = if (isBottom) (Gravity.BOTTOM or Gravity.START) else (Gravity.START or Gravity.TOP)
         }
 
+        if (autoHide) {
+            root.visibility = View.GONE
+            root.setOnHoverListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                        mainHandler.removeCallbacks(autoHideCollapseRunnable)
+                    }
+                    MotionEvent.ACTION_HOVER_EXIT -> {
+                        scheduleAutoHideCollapse()
+                    }
+                }
+                false
+            }
+        }
+
         runCatching {
             wm.addView(root, params)
             taskbarRoot = root
             updateTaskbarState(lastState)
         }
+
+        if (autoHide) {
+            addAutoHideTrigger(ctx, wm, isBottom)
+        }
+    }
+
+    private fun addAutoHideTrigger(ctx: Context, wm: WindowManager, isBottom: Boolean) {
+        val edgePx = dpToPx(8)
+        val trigger = View(ctx).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnHoverListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_HOVER_ENTER ||
+                    event.actionMasked == MotionEvent.ACTION_HOVER_MOVE
+                ) {
+                    revealAutoHiddenTaskbar()
+                }
+                false
+            }
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    revealAutoHiddenTaskbar()
+                }
+                false
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            if (isBottom) WindowManager.LayoutParams.MATCH_PARENT else edgePx,
+            if (isBottom) edgePx else WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = if (isBottom) (Gravity.BOTTOM or Gravity.START) else (Gravity.START or Gravity.TOP)
+        }
+        runCatching {
+            wm.addView(trigger, lp)
+            autoHideTriggerView = trigger
+        }
+    }
+
+    private fun revealAutoHiddenTaskbar() {
+        mainHandler.removeCallbacks(autoHideCollapseRunnable)
+        taskbarRoot?.visibility = View.VISIBLE
+        scheduleAutoHideCollapse()
+    }
+
+    private fun scheduleAutoHideCollapse() {
+        if (!DesktopPrefs.taskbarAutoHide(this)) return
+        mainHandler.removeCallbacks(autoHideCollapseRunnable)
+        mainHandler.postDelayed(autoHideCollapseRunnable, 2500L)
+    }
+
+    private fun removeAutoHideTrigger() {
+        val v = autoHideTriggerView ?: return
+        runCatching { displayWm?.removeView(v) }
+        autoHideTriggerView = null
     }
 
     private fun updateTaskbarState(state: DesktopState?) {
@@ -538,7 +620,12 @@ class DesktopOverlayService : Service() {
     private fun toggleStartMenu() {
         if (startMenuView != null) {
             removeStartMenu()
+            scheduleAutoHideCollapse()
             return
+        }
+        if (DesktopPrefs.taskbarAutoHide(this)) {
+            mainHandler.removeCallbacks(autoHideCollapseRunnable)
+            taskbarRoot?.visibility = View.VISIBLE
         }
         val ctx = displayCtx ?: return
         val wm = displayWm ?: return
