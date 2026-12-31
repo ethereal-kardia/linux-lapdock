@@ -1,0 +1,132 @@
+"""scrcpy_lapdock_server.py の単体テスト。"""
+
+from pathlib import Path
+
+import scrcpy_lapdock_server as srv
+
+
+def test_detect_drm_resolution_prefers_largest_connected(tmp_path: Path) -> None:
+    conn1 = tmp_path / "card1-eDP-1"
+    conn1.mkdir()
+    (conn1 / "status").write_text("connected\n", encoding="utf-8")
+    (conn1 / "modes").write_text("1920x1200\n3840x2400\n", encoding="utf-8")
+
+    conn2 = tmp_path / "card1-HDMI-A-1"
+    conn2.mkdir()
+    (conn2 / "status").write_text("disconnected\n", encoding="utf-8")
+    (conn2 / "modes").write_text("7680x4320\n", encoding="utf-8")
+
+    assert srv.detect_drm_resolution(tmp_path) == (3840, 2400)
+
+
+def test_detect_drm_resolution_fallback(tmp_path: Path) -> None:
+    assert srv.detect_drm_resolution(tmp_path) == (1920, 1080)
+
+
+def test_parse_adb_devices_filters_ready_only() -> None:
+    sample = (
+        "List of devices attached\n"
+        "R5CXB2E939E\tdevice\n"
+        "ABC123456\tunauthorized\n"
+        "DEF789012\toffline\n"
+        "\n"
+    )
+    assert srv.parse_adb_devices(sample) == ["R5CXB2E939E"]
+
+
+def test_parse_latest_scrcpy_unique_id() -> None:
+    sample = (
+        'uniqueId "virtual:com.android.shell,2000,scrcpy,9"\n'
+        'uniqueId "virtual:com.android.shell,2000,scrcpy,12"\n'
+        'uniqueId "virtual:com.android.shell,2000,scrcpy,10"\n'
+    )
+    assert srv.parse_latest_scrcpy_unique_id(sample) == "virtual:com.android.shell,2000,scrcpy,12"
+    assert srv.parse_latest_scrcpy_unique_id("no virtual display") is None
+
+
+def test_parse_external_mouse_descriptors() -> None:
+    sample = """
+    93: Naga V2 HS Mouse
+      Classes: CURSOR | EXTERNAL
+      Path: /dev/input/event9
+      Enabled: true
+      Descriptor: 5de7a0d1982bd3f029425147a8e25365abf27693
+      Location: 58:79:e0:b3:c6:6d
+
+    97: Naga V2 HS Keyboard
+      Classes: KEYBOARD | ALPHAKEY | EXTERNAL
+      Path: /dev/input/event13
+      Enabled: true
+      Descriptor: 23f93aa9609d9689a438984b3a8ffd62e7cc0908
+      Location: 58:79:e0:b3:c6:6d
+
+    101: scrcpy
+      Classes: CURSOR | EXTERNAL
+      Path: /dev/input/event15
+      Enabled: true
+      Descriptor: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      Location: scrcpy:28538
+
+    1: sec_touchscreen
+      Classes: TOUCH | TOUCH_MT
+      Path: /dev/input/event1
+      Enabled: true
+      Descriptor: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      Location: i2c-16
+    """
+    assert srv.parse_external_mouse_descriptors(sample) == [
+        "5de7a0d1982bd3f029425147a8e25365abf27693"
+    ]
+
+
+def test_build_labwc_command() -> None:
+    cmd = srv.build_labwc_command(
+        scrcpy_bin="/usr/local/bin/scrcpy",
+        labwc_bin="/usr/bin/labwc",
+        labwc_config_dir="/etc/lapdock-labwc",
+        serial="R5CXB2E939E",
+        width=3840,
+        height=2400,
+        dpi=240,
+        bitrate="16M",
+        max_fps=60,
+    )
+    assert cmd[:4] == ["/usr/bin/labwc", "-C", "/etc/lapdock-labwc", "-s"]
+    startup = cmd[4]
+    assert "--serial R5CXB2E939E" in startup
+    assert "--new-display=3840x2400/240" in startup
+    assert "--display-ime-policy=local" in startup
+    assert "--mouse=uhid" in startup
+    assert "--keyboard=uhid" in startup
+    assert "/usr/bin/labwc -e" in startup
+
+
+def test_input_association_syncer_deduplicates_and_rebinds_on_new_display() -> None:
+    syncer = srv.InputAssociationSyncer()
+    calls: list[tuple[str, str]] = []
+
+    dumpsys_input = """
+    93: Naga V2 HS Mouse
+      Classes: CURSOR | EXTERNAL
+      Descriptor: desc_naga
+      Location: 58:79:e0:b3:c6:6d
+    """
+    disp_12 = "virtual:com.android.shell,2000,scrcpy,12"
+    disp_13 = "virtual:com.android.shell,2000,scrcpy,13"
+
+    first = syncer.sync_once("SER", disp_12, dumpsys_input, lambda d, u: calls.append((d, u)))
+    assert first == [("desc_naga", disp_12)]
+    assert len(calls) == 1
+
+    second = syncer.sync_once("SER", disp_12, dumpsys_input, lambda d, u: calls.append((d, u)))
+    assert second == []
+    assert len(calls) == 1
+
+    third = syncer.sync_once("SER", disp_13, dumpsys_input, lambda d, u: calls.append((d, u)))
+    assert third == [("desc_naga", disp_13)]
+    assert len(calls) == 2
+
+    syncer.reset()
+    fourth = syncer.sync_once("SER", disp_13, dumpsys_input, lambda d, u: calls.append((d, u)))
+    assert fourth == [("desc_naga", disp_13)]
+    assert len(calls) == 3

@@ -11,11 +11,16 @@ CONF_DEST="/etc/lapdock.conf"
 DRY_RUN=0
 UNINSTALL=0
 HEADLESS=0
+SCRCPY_MODE=0
+AOA_MODE=0
 
 HID_UNIT="/etc/systemd/system/linux-lapdock-hid.service"
 VIDEO_USER_UNIT="/etc/systemd/user/linux-lapdock-video.service"
 VIDEO_SYS_UNIT="/etc/systemd/system/linux-lapdock-video.service"
 STANDBY_UNIT="/etc/systemd/system/linux-lapdock-standby.service"
+AOA_UNIT="/etc/systemd/system/linux-lapdock-aoa.service"
+SCRCPY_UNIT="/etc/systemd/system/linux-lapdock-scrcpy.service"
+LABWC_CONF_DIR="/etc/lapdock-labwc"
 USB_NETWORK_UNIT="/etc/systemd/network/20-lapdock-usb.network"
 DROPIN="/etc/systemd/system/bluetooth.service.d/lapdock.conf"
 DROPIN_DIR="/etc/systemd/system/bluetooth.service.d"
@@ -30,6 +35,10 @@ Options:
   -h, --help    Show this help message and exit
   --headless    Install for GUI-less (Ubuntu Server) environments using
                 DRM/KMS direct output and a system systemd service
+  --scrcpy      Install scrcpy + labwc independent desktop daemon
+                (linux-lapdock-scrcpy.service, labwc config, input_assoc.dex)
+  --aoa         Install non-ADB USB AOA Bulk direct video server
+                (linux-lapdock-aoa.service) with Bluetooth HID
   --dry-run     Print the planned actions and generated unit contents
                 without making any changes (runnable as non-root)
   --uninstall   Remove installed systemd units, BlueZ drop-in and
@@ -174,6 +183,55 @@ UseNTP=no
 EOF
 }
 
+aoa_unit_content() {
+  cat <<'EOF'
+[Unit]
+Description=Linux Lapdock USB AOA Bulk Direct Video Server
+After=systemd-udev-settle.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/linux-lapdock/aoa_lapdock_server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+do_install_scrcpy() {
+  echo "==> Step 1/5: installing required packages for scrcpy + labwc mode"
+  run_cmd apt-get update
+  run_cmd apt-get install -y python3 labwc seatd adb
+
+  echo "==> Step 2/5: copying scrcpy daemon files to $INSTALL_DIR"
+  run_cmd install -d "$INSTALL_DIR"
+  run_cmd cp "$SCRIPT_DIR/scrcpy_lapdock_server.py" "$INSTALL_DIR/scrcpy_lapdock_server.py"
+  run_cmd chmod +x "$INSTALL_DIR/scrcpy_lapdock_server.py"
+  if [[ -f "$SCRIPT_DIR/tools/input_assoc/input_assoc.dex" ]]; then
+    run_cmd cp "$SCRIPT_DIR/tools/input_assoc/input_assoc.dex" "$INSTALL_DIR/input_assoc.dex"
+  fi
+
+  echo "==> Step 3/5: installing labwc config ($LABWC_CONF_DIR/rc.xml)"
+  run_cmd install -d "$LABWC_CONF_DIR"
+  run_cmd cp "$SCRIPT_DIR/config/labwc/rc.xml" "$LABWC_CONF_DIR/rc.xml"
+
+  echo "==> Step 4/5: installing system unit ($SCRCPY_UNIT)"
+  write_unit "$SCRCPY_UNIT" "$(cat "$SCRIPT_DIR/systemd/linux-lapdock-scrcpy.service")"
+
+  echo "==> Step 5/5: reloading systemd and enabling services"
+  run_cmd systemctl daemon-reload
+  run_cmd systemctl enable --now seatd.service
+  run_cmd systemctl enable --now linux-lapdock-scrcpy.service
+
+  if [[ $DRY_RUN -eq 0 && ! -x /usr/local/bin/scrcpy ]]; then
+    echo "NOTE: /usr/local/bin/scrcpy was not found."
+    echo "      Install scrcpy (3.x+ with --new-display) to /usr/local/bin/scrcpy."
+  fi
+  echo "scrcpy + labwc Lapdock install complete."
+}
+
 require_root() {
   if [[ $DRY_RUN -eq 0 && $EUID -ne 0 ]]; then
     echo "Error: root privileges are required." >&2
@@ -185,7 +243,11 @@ require_root() {
 do_install() {
   echo "==> Step 1/7: installing required packages"
   run_cmd apt-get update
-  run_cmd apt-get install -y python3 python3-dbus python3-gi python3-evdev bluez network-manager mpv iproute2
+  if [[ $AOA_MODE -eq 1 ]]; then
+    run_cmd apt-get install -y python3 python3-dbus python3-gi python3-evdev bluez mpv libusb-1.0-0
+  else
+    run_cmd apt-get install -y python3 python3-dbus python3-gi python3-evdev bluez network-manager mpv iproute2
+  fi
 
   echo "==> Step 2/7: copying application files to $INSTALL_DIR"
   run_cmd install -d "$INSTALL_DIR"
@@ -193,8 +255,9 @@ do_install() {
   run_cmd cp "$SCRIPT_DIR/hid_codec.py" "$INSTALL_DIR/hid_codec.py"
   run_cmd cp "$SCRIPT_DIR/usb_video_watcher.sh" "$INSTALL_DIR/usb_video_watcher.sh"
   run_cmd cp "$SCRIPT_DIR/standby_ui.sh" "$INSTALL_DIR/standby_ui.sh"
+  run_cmd cp "$SCRIPT_DIR/aoa_lapdock_server.py" "$INSTALL_DIR/aoa_lapdock_server.py"
   run_cmd cp "$SCRIPT_DIR/lapdock.conf.example" "$INSTALL_DIR/lapdock.conf.example"
-  run_cmd chmod +x "$INSTALL_DIR/bt_hid_server.py" "$INSTALL_DIR/usb_video_watcher.sh" "$INSTALL_DIR/standby_ui.sh"
+  run_cmd chmod +x "$INSTALL_DIR/bt_hid_server.py" "$INSTALL_DIR/usb_video_watcher.sh" "$INSTALL_DIR/standby_ui.sh" "$INSTALL_DIR/aoa_lapdock_server.py"
 
   echo "==> Step 3/7: configuration file"
   if [[ -f "$CONF_DEST" ]]; then
@@ -212,7 +275,10 @@ do_install() {
   echo "==> Step 5/7: system unit ($HID_UNIT)"
   write_unit "$HID_UNIT" "$(hid_unit_content)"
 
-  if [[ $HEADLESS -eq 1 ]]; then
+  if [[ $AOA_MODE -eq 1 ]]; then
+    echo "==> Step 6/7: AOA Bulk direct video unit ($AOA_UNIT)"
+    write_unit "$AOA_UNIT" "$(aoa_unit_content)"
+  elif [[ $HEADLESS -eq 1 ]]; then
     echo "==> Step 6/7: headless system units ($VIDEO_SYS_UNIT, $STANDBY_UNIT, $USB_NETWORK_UNIT)"
     write_unit "$VIDEO_SYS_UNIT" "$(video_sys_unit_content)"
     write_unit "$STANDBY_UNIT" "$(standby_unit_content)"
@@ -227,7 +293,13 @@ do_install() {
   run_cmd systemctl restart bluetooth.service
   run_cmd systemctl enable --now linux-lapdock-hid.service
 
-  if [[ $HEADLESS -eq 1 ]]; then
+  if [[ $AOA_MODE -eq 1 ]]; then
+    run_cmd systemctl enable --now linux-lapdock-aoa.service
+    if [[ $DRY_RUN -eq 0 ]]; then
+      echo
+      echo "AOA Bulk install complete. Bluetooth HID and USB AOA video server are enabled."
+    fi
+  elif [[ $HEADLESS -eq 1 ]]; then
     run_cmd systemctl enable --now linux-lapdock-video.service
     run_cmd systemctl disable --now getty@tty1.service || true
     run_cmd systemctl enable --now linux-lapdock-standby.service
@@ -255,18 +327,26 @@ do_uninstall() {
     run_cmd systemctl disable --now linux-lapdock-standby.service || true
     run_cmd systemctl enable getty@tty1.service || true
   fi
+  if [[ -f "$AOA_UNIT" || $DRY_RUN -eq 1 ]]; then
+    run_cmd systemctl disable --now linux-lapdock-aoa.service || true
+  fi
+  if [[ -f "$SCRCPY_UNIT" || $DRY_RUN -eq 1 ]]; then
+    run_cmd systemctl disable --now linux-lapdock-scrcpy.service || true
+  fi
 
   echo "==> Removing systemd units and BlueZ drop-in"
   run_cmd rm -f "$HID_UNIT"
   run_cmd rm -f "$VIDEO_USER_UNIT"
   run_cmd rm -f "$VIDEO_SYS_UNIT"
   run_cmd rm -f "$STANDBY_UNIT"
+  run_cmd rm -f "$AOA_UNIT"
+  run_cmd rm -f "$SCRCPY_UNIT"
   run_cmd rm -f "$USB_NETWORK_UNIT"
   run_cmd rm -f "$DROPIN"
   run_cmd rmdir "$DROPIN_DIR" 2>/dev/null || true
 
-  echo "==> Removing $INSTALL_DIR"
-  run_cmd rm -rf "$INSTALL_DIR"
+  echo "==> Removing $INSTALL_DIR and $LABWC_CONF_DIR"
+  run_cmd rm -rf "$INSTALL_DIR" "$LABWC_CONF_DIR"
 
   echo "==> Reloading systemd and restarting bluetooth.service"
   run_cmd systemctl daemon-reload
@@ -283,6 +363,12 @@ main() {
     case "$1" in
       --headless)
         HEADLESS=1
+        ;;
+      --scrcpy)
+        SCRCPY_MODE=1
+        ;;
+      --aoa)
+        AOA_MODE=1
         ;;
       --dry-run)
         DRY_RUN=1
@@ -306,6 +392,9 @@ main() {
   if [[ $UNINSTALL -eq 1 ]]; then
     require_root
     do_uninstall
+  elif [[ $SCRCPY_MODE -eq 1 ]]; then
+    require_root
+    do_install_scrcpy
   else
     require_root
     do_install

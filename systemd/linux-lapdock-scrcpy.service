@@ -1,0 +1,19 @@
+[Unit]
+Description=EtherealLapdock scrcpy + labwc Independent Desktop Service
+After=seatd.service systemd-udev-settle.service
+Wants=seatd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/linux-lapdock/scrcpy_lapdock_server.py
+Restart=always
+RestartSec=3
+Environment=XDG_RUNTIME_DIR=/run/cage-runtime
+Environment=LIBSEAT_BACKEND=seatd
+Environment=SDL_VIDEO_DRIVER=wayland
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+Environment=XKB_DEFAULT_LAYOUT=jp
+Environment=XKB_DEFAULT_MODEL=pc105
+
+[Install]
+WantedBy=multi-user.target
