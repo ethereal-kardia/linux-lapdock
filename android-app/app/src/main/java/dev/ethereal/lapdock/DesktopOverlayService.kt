@@ -76,6 +76,7 @@ class DesktopOverlayService : Service() {
     private var statusDot: View? = null
 
     private var startMenuView: View? = null
+    private var titleBarManager: TitleBarOverlayManager? = null
     private var lastState: DesktopState? = null
     private var cachedApps: List<LauncherApp> = emptyList()
     private var prefsReceiverRegistered = false
@@ -135,6 +136,8 @@ class DesktopOverlayService : Service() {
             runCatching { unregisterReceiver(prefsReceiver) }
             prefsReceiverRegistered = false
         }
+        titleBarManager?.clear()
+        titleBarManager = null
         removeStartMenu()
         removeTaskbar()
         ioExecutor.shutdownNow()
@@ -159,8 +162,21 @@ class DesktopOverlayService : Service() {
         displayWidth = if (size.x > 0) size.x else 3840
         displayHeight = if (size.y > 0) size.y else 2400
 
+        titleBarManager?.clear()
         displayCtx = createDisplayContext(display)
         displayWm = displayCtx?.getSystemService(WINDOW_SERVICE) as? WindowManager
+        val ctx = displayCtx
+        val wm = displayWm
+        if (ctx != null && wm != null) {
+            titleBarManager = TitleBarOverlayManager(
+                serviceContext = this,
+                displayContext = ctx,
+                windowManager = wm,
+                client = client,
+                ioExecutor = ioExecutor,
+                displayId = targetDisplayId,
+            )
+        }
 
         rebuildTaskbar()
         if (!pollingActive) {
@@ -423,6 +439,12 @@ class DesktopOverlayService : Service() {
             }
             container.addView(item)
         }
+        val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
+            dpToPx(DesktopPrefs.titleBarHeightDp(this))
+        } else {
+            0
+        }
+        titleBarManager?.update(state, DesktopPrefs.titleBarEnabled(this), titleBarPx)
     }
 
     private fun showTaskbarContextMenu(anchor: View) {
