@@ -18,6 +18,7 @@ data class StreamUiState(
     val clientConnected: Boolean = false,
     val clientAddress: String? = null,
     val localAddresses: List<String> = emptyList(),
+    val usbTethering: UsbTetheringStatus = UsbTetheringStatus(active = false),
     val width: Int = 0,
     val height: Int = 0,
     val port: Int = 8080,

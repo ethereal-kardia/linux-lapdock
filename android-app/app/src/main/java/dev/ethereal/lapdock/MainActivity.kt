@@ -32,10 +32,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -89,7 +91,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        StreamStateHolder.update { it.copy(localAddresses = listLocalIpv4Addresses()) }
+        refreshNetworkState()
 
         setContent {
             MaterialTheme {
@@ -97,11 +99,7 @@ class MainActivity : ComponentActivity() {
                     MainScreen(
                         onStart = { beginCapture() },
                         onStop = { stopCaptureService() },
-                        onRefreshAddresses = {
-                            StreamStateHolder.update {
-                                it.copy(localAddresses = listLocalIpv4Addresses())
-                            }
-                        },
+                        onRefreshAddresses = { refreshNetworkState() },
                         maxLongSide = maxLongSide,
                         fps = fps,
                         bitrateMbps = bitrateMbps,
@@ -141,6 +139,20 @@ class MainActivity : ComponentActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshNetworkState()
+    }
+
+    private fun refreshNetworkState() {
+        StreamStateHolder.update {
+            it.copy(
+                localAddresses = listLocalIpv4Addresses(),
+                usbTethering = detectUsbTethering(),
+            )
+        }
+    }
+
     private fun stopCaptureService() {
         val intent = Intent(this, ScreenCaptureService::class.java).apply {
             action = ScreenCaptureService.ACTION_STOP
@@ -167,6 +179,13 @@ private fun MainScreen(
     val state by StreamStateHolder.state.collectAsState()
     val context = LocalContext.current
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            onRefreshAddresses()
+            delay(2000L)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -182,6 +201,13 @@ private fun MainScreen(
         )
 
         StatusCard(state, card, accent)
+
+        UsbTetheringCard(
+            status = state.usbTethering,
+            card = card,
+            accent = accent,
+            onOpenSettings = { openTetheringSettings(context) },
+        )
 
         Button(
             onClick = { if (state.isStreaming) onStop() else onStart() },
@@ -358,5 +384,55 @@ private fun OptionButton(
         ),
     ) {
         Text(label)
+    }
+}
+
+@Composable
+private fun UsbTetheringCard(
+    status: UsbTetheringStatus,
+    card: Color,
+    accent: Color,
+    onOpenSettings: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(card, RoundedCornerShape(12.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (status.active) "USBテザリング: ON" else "USBテザリング: OFF",
+            color = if (status.active) accent else Color(0xFFE0A860),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        if (status.active) {
+            Text(
+                text = "${status.interfaceName} (${status.ipAddress})",
+                color = Color(0xFF8A97A3),
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            OutlinedButton(onClick = onOpenSettings) {
+                Text("テザリング設定を開く", color = accent)
+            }
+        } else {
+            Text(
+                text = "tpg1 に映すには USBテザリングを ON にしてください",
+                color = Color(0xFF8A97A3),
+                fontSize = 13.sp,
+            )
+            Button(
+                onClick = onOpenSettings,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFD98A3C),
+                    contentColor = Color.White,
+                ),
+            ) {
+                Text("USBテザリング設定を開く", fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
