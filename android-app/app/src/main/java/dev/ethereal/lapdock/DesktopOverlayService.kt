@@ -51,6 +51,8 @@ class DesktopOverlayService : Service() {
         private const val CHANNEL_ID = "ethereal_desktop_overlay"
         private const val NOTIF_ID = 2002
         const val EXTRA_DISPLAY_ID = "display_id"
+        const val ACTION_TOGGLE_START_MENU = "dev.ethereal.lapdock.ACTION_TOGGLE_START_MENU"
+        const val ACTION_CYCLE_TASK = "dev.ethereal.lapdock.ACTION_CYCLE_TASK"
     }
 
     private data class LauncherApp(
@@ -76,11 +78,27 @@ class DesktopOverlayService : Service() {
     private var statusDot: View? = null
 
     private var startMenuView: View? = null
+    private var taskSwitcherHudView: View? = null
     private var titleBarManager: TitleBarOverlayManager? = null
     private var lastState: DesktopState? = null
     private var cachedApps: List<LauncherApp> = emptyList()
     private var prefsReceiverRegistered = false
+    private var shortcutReceiverRegistered = false
     private var pollingActive = false
+
+    private val hideHudRunnable = Runnable { removeTaskSwitcherHud() }
+
+    private val systemShortcutReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_TOGGLE_START_MENU -> mainHandler.post { toggleStartMenu() }
+                ACTION_CYCLE_TASK -> {
+                    val reverse = intent.getBooleanExtra("reverse", false)
+                    mainHandler.post { cycleFocusedTask(reverse) }
+                }
+            }
+        }
+    }
 
     private val prefsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,6 +136,19 @@ class DesktopOverlayService : Service() {
             )
             prefsReceiverRegistered = true
         }
+        if (!shortcutReceiverRegistered) {
+            val sysFilter = IntentFilter().apply {
+                addAction(ACTION_TOGGLE_START_MENU)
+                addAction(ACTION_CYCLE_TASK)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                systemShortcutReceiver,
+                sysFilter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            shortcutReceiverRegistered = true
+        }
         ioExecutor.execute {
             cachedApps = queryLauncherApps()
         }
@@ -136,8 +167,13 @@ class DesktopOverlayService : Service() {
             runCatching { unregisterReceiver(prefsReceiver) }
             prefsReceiverRegistered = false
         }
+        if (shortcutReceiverRegistered) {
+            runCatching { unregisterReceiver(systemShortcutReceiver) }
+            shortcutReceiverRegistered = false
+        }
         titleBarManager?.clear()
         titleBarManager = null
+        removeTaskSwitcherHud()
         removeStartMenu()
         removeTaskbar()
         ioExecutor.shutdownNow()
@@ -637,6 +673,97 @@ class DesktopOverlayService : Service() {
             wm.addView(panel, params)
             startMenuView = panel
         }
+    }
+
+    private fun cycleFocusedTask(reverse: Boolean) {
+        val state = lastState ?: return
+        val candidates = state.tasks.filter { it.visible && it.packageName != packageName }
+        if (candidates.isEmpty()) return
+        val curIdx = candidates.indexOfFirst { it.taskId == state.focusedTaskId }.coerceAtLeast(0)
+        val nextIdx = if (reverse) {
+            (curIdx - 1 + candidates.size) % candidates.size
+        } else {
+            (curIdx + 1) % candidates.size
+        }
+        val target = candidates[nextIdx]
+        ioExecutor.execute { client.focusTask(target.taskId) }
+        showTaskSwitcherHud(candidates, target.taskId)
+    }
+
+    private fun showTaskSwitcherHud(tasks: List<DesktopTask>, selectedTaskId: Int) {
+        val ctx = displayCtx ?: return
+        val wm = displayWm ?: return
+        mainHandler.removeCallbacks(hideHudRunnable)
+        removeTaskSwitcherHud()
+
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = pillDrawable(Color.argb(238, 18, 24, 30), dpToPx(14))
+            setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12))
+        }
+
+        tasks.take(8).forEach { t ->
+            val selected = t.taskId == selectedTaskId
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                val w = dpToPx(88)
+                layoutParams = LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    leftMargin = dpToPx(4)
+                    rightMargin = dpToPx(4)
+                }
+                setPadding(dpToPx(8), dpToPx(8), dpToPx(8), dpToPx(8))
+                background = GradientDrawable().apply {
+                    setColor(if (selected) Color.parseColor("#284352") else Color.parseColor("#1D252E"))
+                    cornerRadius = dpToPx(10).toFloat()
+                    if (selected) setStroke(3, Color.parseColor("#3FB8C9"))
+                }
+            }
+            val icon = ImageView(ctx).apply {
+                val sz = dpToPx(36)
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply { bottomMargin = dpToPx(6) }
+                runCatching { setImageDrawable(packageManager.getApplicationIcon(t.packageName)) }
+            }
+            val label = TextView(ctx).apply {
+                val appLabel = runCatching {
+                    val info = packageManager.getApplicationInfo(t.packageName, 0)
+                    packageManager.getApplicationLabel(info).toString()
+                }.getOrDefault(t.packageName.substringAfterLast('.'))
+                text = appLabel
+                textSize = 11f
+                maxLines = 1
+                setTextColor(if (selected) Color.WHITE else Color.parseColor("#A5B3C0"))
+                gravity = Gravity.CENTER
+            }
+            card.addView(icon)
+            card.addView(label)
+            row.addView(card)
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        runCatching {
+            wm.addView(row, params)
+            taskSwitcherHudView = row
+            mainHandler.postDelayed(hideHudRunnable, 1400L)
+        }
+    }
+
+    private fun removeTaskSwitcherHud() {
+        val v = taskSwitcherHudView ?: return
+        runCatching { displayWm?.removeView(v) }
+        taskSwitcherHudView = null
     }
 
     private fun removeStartMenu() {
