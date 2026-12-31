@@ -212,6 +212,9 @@ do_install_scrcpy() {
   if [[ -f "$SCRIPT_DIR/tools/input_assoc/input_assoc.dex" ]]; then
     run_cmd cp "$SCRIPT_DIR/tools/input_assoc/input_assoc.dex" "$INSTALL_DIR/input_assoc.dex"
   fi
+  if [[ -f "$SCRIPT_DIR/tools/window_mgr/window_mgr.dex" ]]; then
+    run_cmd cp "$SCRIPT_DIR/tools/window_mgr/window_mgr.dex" "$INSTALL_DIR/window_mgr.dex"
+  fi
 
   echo "==> Step 3/5: installing labwc config ($LABWC_CONF_DIR/rc.xml)"
   run_cmd install -d "$LABWC_CONF_DIR"

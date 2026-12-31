@@ -221,11 +221,28 @@ public final class WindowMgrServer {
             int taskId = jsonInt(body, "taskId", -1);
             if (taskId < 0) return "{\"ok\":false,\"error\":\"invalid taskId\"}";
             String err = invokeAtmInt("moveTaskToBack", taskId);
-            if (err != null) {
-                err = invokeAmInt("moveTaskToBack", taskId);
+            if (err == null) {
+                return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"atm\"}";
             }
-            return err == null ? "{\"ok\":true,\"taskId\":" + taskId + "}"
-                    : "{\"ok\":false,\"taskId\":" + taskId + ",\"error\":\"" + esc(err) + "\"}";
+            DisplayState st = inspectDisplay(-1);
+            int otherId = -1;
+            for (TaskInfo t : st.tasks) {
+                if (t.taskId != taskId && t.visible) {
+                    otherId = t.taskId;
+                    break;
+                }
+            }
+            if (otherId > 0) {
+                String focusErr = invokeAtmInt("setFocusedTask", otherId);
+                if (focusErr == null) {
+                    return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"focus_other\",\"focusedTaskId\":" + otherId + "}";
+                }
+            }
+            if (st.displayId > 0) {
+                runCmd("input", "-d", String.valueOf(st.displayId), "keyevent", "KEYCODE_HOME");
+                return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"display_home\",\"displayId\":" + st.displayId + "}";
+            }
+            return "{\"ok\":false,\"taskId\":" + taskId + ",\"error\":\"" + esc(err) + "\"}";
         }
         if ("POST".equals(method) && "/task/close".equals(path)) {
             int taskId = jsonInt(body, "taskId", -1);
