@@ -48,7 +48,7 @@ VIEWER_CMD="mpv --fs --no-cache --untimed --profile=low-latency --no-demuxer-thr
 #
 # [プリセット5: EtherealLapdock (H.264 TCP 超低遅延 / DRM)]
 # VIDEO_URL_TEMPLATE="tcp://{HOST}:8080"
-# VIEWER_CMD="mpv --demuxer=h264es --fps=60 --vo=gpu --gpu-context=drm --no-cache --untimed --profile=low-latency {URL}"
+# VIEWER_CMD="mpv --demuxer=lavf --demuxer-lavf-format=h264 --no-correct-pts --container-fps-override=60 --vo=gpu --gpu-context=drm --no-cache --untimed --profile=low-latency {URL}"
 
 # NetworkManager で USB テザリング接続に ipv4.never-default yes /
 # ipv6.never-default yes を自動適用するか (1=有効, 0=無効)
