@@ -138,6 +138,13 @@ class ScreenCaptureService : Service() {
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps * 1_000_000)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // Keep decoder parser flushed during static screens (33ms repeat interval).
+            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33_333L)
+            try {
+                format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            } catch (_: Exception) {
+                // KEY_MAX_B_FRAMES not supported on all devices.
+            }
             try {
                 format.setInteger(MediaFormat.KEY_LATENCY, 0)
             } catch (_: Exception) {

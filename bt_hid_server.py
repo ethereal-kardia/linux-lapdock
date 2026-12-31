@@ -46,6 +46,12 @@ def parse_args() -> argparse.Namespace:
         help="ポインタ移動量の感度倍率 (デフォルト 1.0)",
     )
     ap.add_argument(
+        "--trackpoint-scale",
+        type=float,
+        default=2.5,
+        help="TrackPoint の追加感度倍率 (デフォルト 2.5)",
+    )
+    ap.add_argument(
         "--discoverable",
         action="store_true",
         help="起動時に Bluetooth アダプタを Discoverable にする",
@@ -271,8 +277,9 @@ def forward_session(
     escape_codes: set,
     c_ctrl=None,
     mouse_scale: float = 1.0,
+    trackpoint_scale: float = 2.5,
     rescan_fn=None,
-    rescan_interval: float = 1.0,
+    rescan_interval: float = 5.0,
 ):
     """割り込みソケット c_intr 経由で入力イベントを HID レポート転送する。"""
     kbd, mouse = KeyboardState(), MouseState()
@@ -362,6 +369,9 @@ def forward_session(
                                 mouse.update_button(tap_button, False)
                                 c_intr.send(mouse.to_hid_report())
                         elif ev.type == EV_KEY:
+                            # Linux カーネルのキーリピート (value==2) は L2CAP 詰まり原因のため送信しない
+                            if ev.value == 2:
+                                continue
                             pressed = ev.value != 0
                             pressed_raw.add(ev.code) if pressed else pressed_raw.discard(ev.code)
                             # 脱出キー同時押下で grab をトグル
@@ -385,10 +395,12 @@ def forward_session(
                                     mouse.update_button(ev.code, pressed)
                                     c_intr.send(mouse.to_hid_report())
                         elif ev.type == EV_REL:
+                            dev_name = getattr(dev, "name", "").lower()
+                            rel_scale = trackpoint_scale if "trackpoint" in dev_name else 1.0
                             if ev.code == REL_X:
-                                dx += ev.value
+                                dx += scale_delta(ev.value, rel_scale)
                             elif ev.code == REL_Y:
-                                dy += ev.value
+                                dy += scale_delta(ev.value, rel_scale)
                             elif ev.code == REL_WHEEL:
                                 wheel += ev.value
                         elif ev.type == EV_SYN:
@@ -458,6 +470,7 @@ def serve_forever(args):
                     escape_codes,
                     c_ctrl=c_ctrl,
                     mouse_scale=args.mouse_scale,
+                    trackpoint_scale=args.trackpoint_scale,
                     rescan_fn=_rescan_new,
                 )
             finally:
