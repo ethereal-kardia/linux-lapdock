@@ -7,6 +7,7 @@ import logging
 import selectors
 import signal
 import socket
+import subprocess
 import time
 
 from hid_codec import (
@@ -21,8 +22,11 @@ from hid_codec import (
 LOG = logging.getLogger("lapdock-hid")
 INT_PATH = "/org/bluez/linux_lapdock_hid"
 PSCtrl_PSM, PDMI_PSM = 17, 19  # 制御チャネル / 割り込み(レポート)チャネル
-EV_SYN, EV_KEY, EV_REL = 0, 1, 2
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
 REL_X, REL_Y, REL_WHEEL = 0, 1, 8
+ABS_X, ABS_Y = 0, 1
+BTN_LEFT, BTN_RIGHT = 272, 273
+BTN_TOOL_FINGER, BTN_TOUCH, BTN_TOOL_DOUBLETAP = 325, 330, 333
 
 
 def parse_args() -> argparse.Namespace:
@@ -64,6 +68,75 @@ def scale_delta(value: int, scale: float) -> int:
     return scaled
 
 
+class TouchpadTranslator:
+    """タッチパッドの EV_ABS / タッチ系 EV_KEY をマウス移动・スクロール・タップクリックへ変換する。"""
+
+    def __init__(
+        self,
+        move_scale: float = 0.35,
+        scroll_step: float = 45.0,
+        tap_max_sec: float = 0.22,
+        tap_max_dist: float = 35.0,
+    ):
+        self.move_scale = move_scale
+        self.scroll_step = scroll_step
+        self.tap_max_sec = tap_max_sec
+        self.tap_max_dist = tap_max_dist
+        self._last_x = None
+        self._last_y = None
+        self._dx_frac = 0.0
+        self._dy_frac = 0.0
+        self._wheel_frac = 0.0
+        self._two_finger = False
+        self._touch_start = None
+        self._touch_dist = 0.0
+
+    def handle_event(self, ev_type: int, ev_code: int, ev_value: int, now: float | None = None):
+        """evdev イベント 1 件を処理し (dx, dy, wheel, tap_button) を返す。"""
+        if now is None:
+            now = time.monotonic()
+        dx = dy = wheel = 0
+        tap_button = None
+        if ev_type == EV_ABS:
+            if ev_code == ABS_X:
+                if self._last_x is not None:
+                    delta = ev_value - self._last_x
+                    if self._touch_start is not None:
+                        self._touch_dist += abs(delta)
+                    if not self._two_finger:
+                        self._dx_frac += delta * self.move_scale
+                        dx = int(self._dx_frac)
+                        self._dx_frac -= dx
+                self._last_x = ev_value
+            elif ev_code == ABS_Y:
+                if self._last_y is not None:
+                    delta = ev_value - self._last_y
+                    if self._touch_start is not None:
+                        self._touch_dist += abs(delta)
+                    if self._two_finger:
+                        self._wheel_frac += delta / self.scroll_step
+                        wheel = int(self._wheel_frac)
+                        self._wheel_frac -= wheel
+                    else:
+                        self._dy_frac += delta * self.move_scale
+                        dy = int(self._dy_frac)
+                        self._dy_frac -= dy
+                self._last_y = ev_value
+        elif ev_type == EV_KEY:
+            if ev_code == BTN_TOOL_DOUBLETAP:
+                self._two_finger = ev_value == 1
+            elif ev_code == BTN_TOUCH:
+                if ev_value == 1:
+                    self._touch_start = now
+                    self._touch_dist = 0.0
+                elif self._touch_start is not None:
+                    duration = now - self._touch_start
+                    if duration <= self.tap_max_sec and self._touch_dist <= self.tap_max_dist:
+                        tap_button = BTN_RIGHT if self._two_finger else BTN_LEFT
+                    self._touch_start = None
+        return dx, dy, wheel, tap_button
+
+
 def handle_control_packet(c_ctrl, data: bytes) -> bool:
     """PSM 17 制御チャネルの HID リクエストに応答する。継続可なら True。"""
     if not data:
@@ -96,6 +169,15 @@ def configure_adapter(adapter: str, device_name: str, discoverable: bool):
         props.Set("org.bluez.Adapter1", "Alias", dbus.String(device_name))
         if discoverable:
             props.Set("org.bluez.Adapter1", "Discoverable", dbus.Boolean(True))
+        try:
+            subprocess.run(
+                ["hciconfig", adapter, "class", "0x0025c0"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
         LOG.info(
             "Adapter %s configured (alias=%s, discoverable=%s)",
             adapter,
@@ -154,6 +236,12 @@ def discover_input_devices(exclude_paths=None):
             keyboards.append(dev)
         elif EV_REL in caps and (REL_X in caps[EV_REL] or REL_Y in caps[EV_REL]):
             pointers.append(dev)  # REL_X/REL_Y を持つ -> ポインタ
+        elif EV_ABS in caps and BTN_TOOL_FINGER in key_caps:
+            abs_codes = {c[0] if isinstance(c, tuple) else c for c in caps[EV_ABS]}
+            if ABS_X in abs_codes and ABS_Y in abs_codes:
+                pointers.append(dev)  # ABS_X/ABS_Y + BTN_TOOL_FINGER を持つ -> タッチパッド
+            else:
+                dev.close()
         else:
             dev.close()
     return keyboards, pointers
@@ -194,6 +282,13 @@ def forward_session(
     devices = list(devices)
     active_paths = {getattr(dev, "path", id(dev)) for dev in devices}
     last_scan = time.monotonic()
+    translators: dict = {}
+
+    def _translator(dev):
+        dpath = getattr(dev, "path", id(dev))
+        if dpath not in translators:
+            translators[dpath] = TouchpadTranslator()
+        return translators[dpath]
 
     try:
         set_grab(devices, True)
@@ -245,11 +340,28 @@ def forward_session(
                         if dev in devices:
                             devices.remove(dev)
                         active_paths.discard(dpath)
+                        translators.pop(dpath, None)
                         close_devices([dev])
                         LOG.info("Hotplug removed: %s", dpath)
                         continue
                     for ev in events:
-                        if ev.type == EV_KEY:
+                        if ev.type == EV_ABS or (
+                            ev.type == EV_KEY
+                            and ev.code in (BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP)
+                        ):
+                            # タッチパッド: 移動/スクロールを合算し、タップならクリックを即時送信
+                            tdx, tdy, tw, tap_button = _translator(dev).handle_event(
+                                ev.type, ev.code, ev.value
+                            )
+                            dx += tdx
+                            dy += tdy
+                            wheel += tw
+                            if grabbed and tap_button is not None:
+                                mouse.update_button(tap_button, True)
+                                c_intr.send(mouse.to_hid_report())
+                                mouse.update_button(tap_button, False)
+                                c_intr.send(mouse.to_hid_report())
+                        elif ev.type == EV_KEY:
                             pressed = ev.value != 0
                             pressed_raw.add(ev.code) if pressed else pressed_raw.discard(ev.code)
                             # 脱出キー同時押下で grab をトグル

@@ -198,6 +198,14 @@ detect_peer_ip() {
                 }
             }')"
     fi
+    if [ -z "$ip" ] && [ -r "/sys/class/net/$iface/ifindex" ]; then
+        local ifindex lease_file
+        ifindex="$(cat "/sys/class/net/$iface/ifindex" 2>/dev/null || true)"
+        lease_file="/run/systemd/netif/leases/$ifindex"
+        if [ -n "$ifindex" ] && [ -r "$lease_file" ]; then
+            ip="$(awk -F'=' '/^(ROUTER|SERVER_ADDRESS)=/ { print $2; exit }' "$lease_file" 2>/dev/null || true)"
+        fi
+    fi
     if [ -z "$ip" ]; then
         out="$(ip -4 neigh show dev "$iface" 2>/dev/null || true)"
         if [ -n "$out" ]; then
@@ -220,6 +228,33 @@ detect_peer_ip() {
     fi
     printf '%s\n' "$ip"
     return 0
+}
+
+# --- 映像エンドポイント疎通チェック ---
+# tcp:// / http:// / rtsp:// URL から host と port を抜いて
+# timeout 1 bash -c "exec 3<>/dev/tcp/$host/$port" で疎通確認する。
+check_stream_endpoint() {
+    local url="$1" rest host port
+    case "$url" in
+        tcp://*|http://*|rtsp://*) ;;
+        *) return 1 ;;
+    esac
+    rest="${url#*://}"
+    host="${rest%%[:/]*}"
+    if [[ "$rest" == *:* ]]; then
+        port="${rest#*:}"
+        port="${port%%/*}"
+    else
+        case "$url" in
+            http://*) port=80 ;;
+            rtsp://*) port=554 ;;
+            *) return 1 ;;
+        esac
+    fi
+    if [ -z "$host" ] || [ -z "$port" ]; then
+        return 1
+    fi
+    timeout 1 bash -c "exec 3<>/dev/tcp/$host/$port" >/dev/null 2>&1
 }
 
 # --- ビューア状態管理 ---
@@ -262,6 +297,7 @@ trap 'cleanup; exit 143' TERM
 # --- メイン監視ループ ---
 run_watch_loop() {
     local iface peer_ip url viewer_cmd
+    local stream_warned=0
     log "USB ビデオ ウォッチャーを開始します"
     log "  設定ファイル: $CONFIG_PATH"
     log "  監視パターン: $USB_IFACE_PATTERN (監視間隔 ${POLL_INTERVAL}s)"
@@ -276,24 +312,33 @@ run_watch_loop() {
             current_iface=""
             blocked_iface=""
             peer_warned=0
+            stream_warned=0
         else
             if [ "$iface" != "$current_iface" ]; then
                 current_iface="$iface"
                 blocked_iface=""
                 peer_warned=0
+                stream_warned=0
                 log "USB テザリングインターフェースを検出しました: $iface"
             fi
             if [ -z "$viewer_pid" ] && [ "$blocked_iface" != "$iface" ]; then
                 peer_ip="$(detect_peer_ip "$iface" || true)"
                 if [ -n "$peer_ip" ]; then
-                    ensure_never_default "$iface"
                     url="${VIDEO_URL_TEMPLATE//\{HOST\}/$peer_ip}"
-                    log "スマホ側 IP: $peer_ip -> $url"
-                    viewer_cmd="${VIEWER_CMD//\{URL\}/$url}"
-                    log "ビューアを起動します: $viewer_cmd"
-                    eval "$viewer_cmd" &
-                    viewer_pid=$!
-                    log "ビューアを起動しました (pid=$viewer_pid)"
+                    if ! check_stream_endpoint "$url"; then
+                        if [ "$stream_warned" -eq 0 ]; then
+                            stream_warned=1
+                            log "映像エンドポイント待機中: $url"
+                        fi
+                    else
+                        ensure_never_default "$iface"
+                        log "スマホ側 IP: $peer_ip -> $url"
+                        viewer_cmd="${VIEWER_CMD//\{URL\}/$url}"
+                        log "ビューアを起動します: $viewer_cmd"
+                        eval "$viewer_cmd" &
+                        viewer_pid=$!
+                        log "ビューアを起動しました (pid=$viewer_pid)"
+                    fi
                 elif [ "$peer_warned" -eq 0 ]; then
                     peer_warned=1
                     log "スマホ側 IP がまだ検出できません (次のポーリングで再試行します)"
@@ -302,11 +347,15 @@ run_watch_loop() {
             # 起動中ビューアの生存確認
             if [ -n "$viewer_pid" ]; then
                 if ! is_pid_alive "$viewer_pid"; then
-                    wait "$viewer_pid" 2>/dev/null || true
+                    local rc=0
+                    wait "$viewer_pid" 2>/dev/null || rc=$?
                     viewer_pid=""
-                    if [ -z "$blocked_iface" ]; then
+                    if [ "$rc" -eq 0 ]; then
                         blocked_iface="$current_iface"
-                        log "ビューアが終了しました。USB の切断/再接続まで自動再起動しません"
+                        log "ビューアが正常終了しました。USB の切断/再接続まで自動再起動しません"
+                    else
+                        blocked_iface=""
+                        log "ビューアが異常終了しました (rc=$rc)。再接続を待機します"
                     fi
                 fi
             fi

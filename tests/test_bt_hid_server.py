@@ -245,5 +245,54 @@ class TestForwardSession(unittest.TestCase):
         self.assertIn(True, naga_dev.grab_history)
 
 
+class TestTouchpadTranslator(unittest.TestCase):
+    """TouchpadTranslator の移動・スクロール・タップクリック変換テスト。"""
+
+    def test_one_finger_move(self):
+        t = bt_hid_server.TouchpadTranslator()
+        t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_X, 100, now=0.0)
+        # delta 30 * 0.35 = 10.5 -> dx=10, 残差 0.5
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_X, 130, now=0.01)
+        self.assertEqual((dx, dy, wheel, tap), (10, 0, 0, None))
+        # 残差 0.5 + delta 2*0.35=0.7 -> 1.2 -> dx=1 (小数残差蓄積)
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_X, 132, now=0.02)
+        self.assertEqual((dx, dy, wheel, tap), (1, 0, 0, None))
+        # Y 軸も同様に移動量へ変換
+        t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_Y, 200, now=0.03)
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_Y, 240, now=0.04)
+        self.assertEqual((dx, dy, wheel, tap), (0, 14, 0, None))
+
+    def test_two_finger_scroll(self):
+        t = bt_hid_server.TouchpadTranslator(scroll_step=45.0)
+        t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOOL_DOUBLETAP, 1, now=0.0)
+        t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_Y, 100, now=0.01)
+        # delta 90 / 45 = 2.0 -> wheel=2
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_Y, 190, now=0.02)
+        self.assertEqual((dx, dy, wheel, tap), (0, 0, 2, None))
+        # 2本指でも X 移動はポインタ変換されない
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_ABS, bt_hid_server.ABS_X, 300, now=0.03)
+        self.assertEqual((dx, dy, wheel, tap), (0, 0, 0, None))
+
+    def test_one_finger_tap_left_click(self):
+        t = bt_hid_server.TouchpadTranslator()
+        t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOUCH, 1, now=0.0)
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOUCH, 0, now=0.1)
+        self.assertEqual((dx, dy, wheel, tap), (0, 0, 0, bt_hid_server.BTN_LEFT))
+
+    def test_two_finger_tap_right_click(self):
+        t = bt_hid_server.TouchpadTranslator()
+        t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOOL_DOUBLETAP, 1, now=0.0)
+        t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOUCH, 1, now=0.0)
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOUCH, 0, now=0.1)
+        self.assertEqual((dx, dy, wheel, tap), (0, 0, 0, bt_hid_server.BTN_RIGHT))
+
+    def test_long_press_no_tap(self):
+        t = bt_hid_server.TouchpadTranslator()
+        t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOUCH, 1, now=0.0)
+        # tap_max_sec (0.22) を超えたリリースではクリックしない
+        dx, dy, wheel, tap = t.handle_event(bt_hid_server.EV_KEY, bt_hid_server.BTN_TOUCH, 0, now=0.5)
+        self.assertEqual(tap, None)
+
+
 if __name__ == "__main__":
     unittest.main()

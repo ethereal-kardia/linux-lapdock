@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ethereal_background">#12171C</color>
+    <color name="ethereal_card">#1B232B</color>
+    <color name="ethereal_accent">#3FB8C9</color>
+</resources>

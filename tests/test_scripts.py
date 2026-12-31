@@ -73,6 +73,17 @@ class TestInstallScript(unittest.TestCase):
         self.assertIn("linux-lapdock-hid.service", res.stdout)
         self.assertIn("linux-lapdock-video.service", res.stdout)
 
+    def test_dry_run_headless_install(self):
+        res = subprocess.run(
+            [INSTALLER, "--headless", "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("20-lapdock-usb.network", res.stdout)
+        self.assertIn("UseRoutes=no", res.stdout)
+
     def test_dry_run_uninstall(self):
         res = subprocess.run(
             [INSTALLER, "--uninstall", "--dry-run"],

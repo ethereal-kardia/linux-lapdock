@@ -16,6 +16,7 @@ HID_UNIT="/etc/systemd/system/linux-lapdock-hid.service"
 VIDEO_USER_UNIT="/etc/systemd/user/linux-lapdock-video.service"
 VIDEO_SYS_UNIT="/etc/systemd/system/linux-lapdock-video.service"
 STANDBY_UNIT="/etc/systemd/system/linux-lapdock-standby.service"
+USB_NETWORK_UNIT="/etc/systemd/network/20-lapdock-usb.network"
 DROPIN="/etc/systemd/system/bluetooth.service.d/lapdock.conf"
 DROPIN_DIR="/etc/systemd/system/bluetooth.service.d"
 
@@ -158,6 +159,21 @@ WantedBy=multi-user.target
 EOF
 }
 
+usb_network_content() {
+  cat <<'EOF'
+[Match]
+Name=usb* enx* enp*u*
+
+[Network]
+DHCP=ipv4
+
+[DHCPv4]
+UseRoutes=no
+UseDNS=no
+UseNTP=no
+EOF
+}
+
 require_root() {
   if [[ $DRY_RUN -eq 0 && $EUID -ne 0 ]]; then
     echo "Error: root privileges are required." >&2
@@ -197,9 +213,10 @@ do_install() {
   write_unit "$HID_UNIT" "$(hid_unit_content)"
 
   if [[ $HEADLESS -eq 1 ]]; then
-    echo "==> Step 6/7: headless system units ($VIDEO_SYS_UNIT, $STANDBY_UNIT)"
+    echo "==> Step 6/7: headless system units ($VIDEO_SYS_UNIT, $STANDBY_UNIT, $USB_NETWORK_UNIT)"
     write_unit "$VIDEO_SYS_UNIT" "$(video_sys_unit_content)"
     write_unit "$STANDBY_UNIT" "$(standby_unit_content)"
+    write_unit "$USB_NETWORK_UNIT" "$(usb_network_content)"
   else
     echo "==> Step 6/7: user unit ($VIDEO_USER_UNIT)"
     write_unit "$VIDEO_USER_UNIT" "$(video_unit_content)"
@@ -214,6 +231,7 @@ do_install() {
     run_cmd systemctl enable --now linux-lapdock-video.service
     run_cmd systemctl disable --now getty@tty1.service || true
     run_cmd systemctl enable --now linux-lapdock-standby.service
+    run_cmd networkctl reload || true
     if [[ $DRY_RUN -eq 0 ]]; then
       echo
       echo "Headless install complete. HID, DRM/KMS video watcher, and tty1 standby UI are enabled."
@@ -243,6 +261,7 @@ do_uninstall() {
   run_cmd rm -f "$VIDEO_USER_UNIT"
   run_cmd rm -f "$VIDEO_SYS_UNIT"
   run_cmd rm -f "$STANDBY_UNIT"
+  run_cmd rm -f "$USB_NETWORK_UNIT"
   run_cmd rm -f "$DROPIN"
   run_cmd rmdir "$DROPIN_DIR" 2>/dev/null || true
 
@@ -251,6 +270,7 @@ do_uninstall() {
 
   echo "==> Reloading systemd and restarting bluetooth.service"
   run_cmd systemctl daemon-reload
+  run_cmd networkctl reload || true
   run_cmd systemctl restart bluetooth.service
 
   echo "NOTE: $CONF_DEST is kept to protect user configuration;"
