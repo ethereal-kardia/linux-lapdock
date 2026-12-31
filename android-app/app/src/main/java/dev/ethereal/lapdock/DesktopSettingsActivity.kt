@@ -111,6 +111,10 @@ private fun DesktopSettingsScreen(
     var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context)) }
     var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
     var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
+    var homeMode by remember { mutableStateOf(DesktopPrefs.homeAppMode(context)) }
+    var customHomePkg by remember { mutableStateOf(DesktopPrefs.customHomePackage(context)) }
+    val installedHomes = remember { DesktopPrefs.listInstalledHomeApps(context) }
+    val phoneDefaultHome = remember { DesktopPrefs.resolvePhoneDefaultHomePackage(context) }
     val overlayAllowed = Settings.canDrawOverlays(context)
 
     Column(
@@ -180,6 +184,58 @@ private fun DesktopSettingsScreen(
                         DesktopPrefs.setTaskbarAutoHide(context, it)
                     },
                 )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(card, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("ホームアプリ (デスクトップ背景)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SelectChip("スマホ本体と同じ", homeMode == HomeAppMode.FOLLOW_PHONE, accent) {
+                    homeMode = HomeAppMode.FOLLOW_PHONE
+                    DesktopPrefs.setHomeAppMode(context, HomeAppMode.FOLLOW_PHONE)
+                }
+                SelectChip("独自に指定", homeMode == HomeAppMode.CUSTOM, accent) {
+                    homeMode = HomeAppMode.CUSTOM
+                    if (customHomePkg.isEmpty()) {
+                        val fallback = installedHomes.firstOrNull()?.packageName.orEmpty()
+                        customHomePkg = fallback
+                        if (fallback.isNotEmpty()) {
+                            DesktopPrefs.setCustomHomePackage(context, fallback)
+                        }
+                    }
+                    DesktopPrefs.setHomeAppMode(context, HomeAppMode.CUSTOM)
+                }
+            }
+            if (homeMode == HomeAppMode.FOLLOW_PHONE) {
+                Text(
+                    text = "現在の本体ホーム: ${phoneDefaultHome ?: "未検出"}",
+                    color = Color(0xFF8A97A3),
+                    fontSize = 13.sp,
+                )
+            } else {
+                Text("使用するホームアプリを選択（全面表示）", color = Color(0xFF8A97A3), fontSize = 13.sp)
+                installedHomes.forEach { opt ->
+                    val selected = customHomePkg == opt.packageName
+                    Button(
+                        onClick = {
+                            customHomePkg = opt.packageName
+                            DesktopPrefs.setCustomHomePackage(context, opt.packageName)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (selected) accent else Color(0xFF2A343E),
+                            contentColor = if (selected) Color.White else Color(0xFFCBD5DF),
+                        ),
+                    ) {
+                        Text("${opt.label} (${opt.packageName})")
+                    }
+                }
             }
         }
 

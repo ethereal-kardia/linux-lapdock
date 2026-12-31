@@ -2,6 +2,18 @@ package dev.ethereal.lapdock
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+
+enum class HomeAppMode {
+    FOLLOW_PHONE,
+    CUSTOM,
+}
+
+data class HomeAppOption(
+    val packageName: String,
+    val label: String,
+)
 
 object DesktopPrefs {
     private const val PREF_NAME = "ethereal_desktop_prefs"
@@ -11,13 +23,14 @@ object DesktopPrefs {
     private const val KEY_TITLE_BAR_ENABLED = "title_bar_enabled"
     private const val KEY_TITLE_BAR_HEIGHT_DP = "title_bar_height_dp"
     private const val KEY_PINNED_PACKAGES = "pinned_packages"
+    private const val KEY_HOME_APP_MODE = "home_app_mode"
+    private const val KEY_CUSTOM_HOME_PACKAGE = "custom_home_package"
 
     const val ACTION_PREFS_CHANGED = "dev.ethereal.lapdock.ACTION_DESKTOP_PREFS_CHANGED"
 
     private val defaultPinned = listOf(
         "com.microsoft.emmx",
         "com.android.settings",
-        "jp.kirin.ethereal",
     )
 
     private fun prefs(context: Context) =
@@ -64,6 +77,68 @@ object DesktopPrefs {
     fun setTitleBarHeightDp(context: Context, dp: Int) {
         prefs(context).edit().putInt(KEY_TITLE_BAR_HEIGHT_DP, dp.coerceIn(24, 48)).apply()
         notifyChanged(context)
+    }
+
+    fun homeAppMode(context: Context): HomeAppMode {
+        val raw = prefs(context).getString(KEY_HOME_APP_MODE, HomeAppMode.FOLLOW_PHONE.name)
+        return runCatching { HomeAppMode.valueOf(raw ?: HomeAppMode.FOLLOW_PHONE.name) }
+            .getOrDefault(HomeAppMode.FOLLOW_PHONE)
+    }
+
+    fun setHomeAppMode(context: Context, mode: HomeAppMode) {
+        prefs(context).edit().putString(KEY_HOME_APP_MODE, mode.name).apply()
+        notifyChanged(context)
+    }
+
+    fun customHomePackage(context: Context): String =
+        prefs(context).getString(KEY_CUSTOM_HOME_PACKAGE, "")?.trim().orEmpty()
+
+    fun setCustomHomePackage(context: Context, packageName: String) {
+        prefs(context).edit().putString(KEY_CUSTOM_HOME_PACKAGE, packageName.trim()).apply()
+        notifyChanged(context)
+    }
+
+    fun resolvePhoneDefaultHomePackage(context: Context): String? {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.resolveActivity(
+                homeIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        val pkg = resolved?.activityInfo?.packageName
+        return if (pkg.isNullOrEmpty() || pkg == "android") null else pkg
+    }
+
+    fun resolveActiveHomePackage(context: Context): String? {
+        if (homeAppMode(context) == HomeAppMode.CUSTOM) {
+            val custom = customHomePackage(context)
+            if (custom.isNotEmpty()) return custom
+        }
+        return resolvePhoneDefaultHomePackage(context)
+            ?: listInstalledHomeApps(context).firstOrNull()?.packageName
+    }
+
+    fun listInstalledHomeApps(context: Context): List<HomeAppOption> {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val pm = context.packageManager
+        val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(homeIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(homeIntent, 0)
+        }
+        return list
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == "android" || pkg == context.packageName) return@mapNotNull null
+                HomeAppOption(pkg, info.loadLabel(pm).toString())
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase() }
     }
 
     fun pinnedPackages(context: Context): List<String> {

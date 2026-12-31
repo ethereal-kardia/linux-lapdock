@@ -82,6 +82,7 @@ class DesktopOverlayService : Service() {
     private var taskSwitcherHudView: View? = null
     private var titleBarManager: TitleBarOverlayManager? = null
     private var lastState: DesktopState? = null
+    private var lastLaunchedHomePkg: String? = null
     private var cachedApps: List<LauncherApp> = emptyList()
     private var prefsReceiverRegistered = false
     private var shortcutReceiverRegistered = false
@@ -109,7 +110,10 @@ class DesktopOverlayService : Service() {
     private val prefsReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != DesktopPrefs.ACTION_PREFS_CHANGED) return
-            mainHandler.post { rebuildTaskbar() }
+            mainHandler.post {
+                rebuildTaskbar()
+                ensureHomeAppFullscreen(force = false)
+            }
         }
     }
 
@@ -222,6 +226,7 @@ class DesktopOverlayService : Service() {
         }
 
         rebuildTaskbar()
+        ensureHomeAppFullscreen(force = true)
         if (!pollingActive) {
             pollingActive = true
             mainHandler.post(pollRunnable)
@@ -366,6 +371,24 @@ class DesktopOverlayService : Service() {
             setOnClickListener { openDesktopSettingsOnLapdock() }
         }
         tray.addView(settingsBtn)
+
+        val showDesktopBtn = TextView(ctx).apply {
+            text = "▭"
+            textSize = 14f
+            setTextColor(Color.parseColor("#8A97A3"))
+            gravity = Gravity.CENTER
+            val w = if (isBottom) dpToPx(22) else dpToPx(34)
+            val h = if (isBottom) dpToPx(34) else dpToPx(22)
+            layoutParams = LinearLayout.LayoutParams(w, h).apply {
+                if (isBottom) leftMargin = dpToPx(4) else topMargin = dpToPx(4)
+            }
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(4))
+            setOnClickListener {
+                removeStartMenu()
+                ensureHomeAppFullscreen(force = true)
+            }
+        }
+        tray.addView(showDesktopBtn)
         root.addView(tray)
 
         val params = WindowManager.LayoutParams(
@@ -471,10 +494,15 @@ class DesktopOverlayService : Service() {
         val ctx = displayCtx ?: return
         container.removeAllViews()
 
-        val pinned = DesktopPrefs.pinnedPackages(this)
+        val activeHomePkg = DesktopPrefs.resolveActiveHomePackage(this)
+        val pinned = DesktopPrefs.pinnedPackages(this).filter { it != activeHomePkg }
         val runningByPkg = LinkedHashMap<String, DesktopTask>()
         state?.tasks?.forEach { t ->
-            if (t.packageName.isNotEmpty() && !runningByPkg.containsKey(t.packageName)) {
+            if (t.packageName.isNotEmpty() &&
+                t.packageName != activeHomePkg &&
+                t.packageName != packageName &&
+                !runningByPkg.containsKey(t.packageName)
+            ) {
                 runningByPkg[t.packageName] = t
             }
         }
@@ -762,9 +790,22 @@ class DesktopOverlayService : Service() {
         }
     }
 
+    private fun ensureHomeAppFullscreen(force: Boolean) {
+        if (targetDisplayId <= 0) return
+        val homePkg = DesktopPrefs.resolveActiveHomePackage(this) ?: return
+        if (!force && homePkg == lastLaunchedHomePkg) return
+        lastLaunchedHomePkg = homePkg
+        ioExecutor.execute {
+            client.launchApp(homePkg, targetDisplayId, windowingMode = 1)
+        }
+    }
+
     private fun cycleFocusedTask(reverse: Boolean) {
         val state = lastState ?: return
-        val candidates = state.tasks.filter { it.visible && it.packageName != packageName }
+        val activeHomePkg = DesktopPrefs.resolveActiveHomePackage(this)
+        val candidates = state.tasks.filter {
+            it.visible && it.packageName != packageName && it.packageName != activeHomePkg
+        }
         if (candidates.isEmpty()) return
         val curIdx = candidates.indexOfFirst { it.taskId == state.focusedTaskId }.coerceAtLeast(0)
         val nextIdx = if (reverse) {

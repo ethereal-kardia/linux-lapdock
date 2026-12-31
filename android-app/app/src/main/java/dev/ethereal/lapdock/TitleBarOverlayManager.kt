@@ -108,8 +108,9 @@ class TitleBarOverlayManager(
             return
         }
         val activeIds = HashSet<Int>()
+        val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
         for (task in state.tasks) {
-            if (task.packageName == serviceContext.packageName) continue
+            if (task.packageName == serviceContext.packageName || task.packageName == homePkg) continue
             val barRect = TitleBarLayout.computeBarRect(
                 taskBounds = task.bounds,
                 workArea = state.workArea,
