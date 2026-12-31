@@ -332,6 +332,15 @@ private fun MainScreen(
             onSelectBitrate = onSelectBitrate,
         )
 
+        OutlinedButton(
+            onClick = {
+                context.startActivity(Intent(context, DesktopSettingsActivity::class.java))
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("デスクトップUI設定 (タスクバー / タイトルバー)", color = accent)
+        }
+
         AddressCard(state, card, accent, onRefreshAddresses, context)
 
         UpdateCard(currentVersion = BuildConfig.VERSION_NAME)

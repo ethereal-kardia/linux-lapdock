@@ -1,0 +1,274 @@
+package dev.ethereal.lapdock
+
+import android.app.ActivityOptions
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+
+class DesktopSettingsActivity : ComponentActivity() {
+
+    private val background = Color(0xFF12171C)
+    private val card = Color(0xFF1B232B)
+    private val accent = Color(0xFF3FB8C9)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val launchDisplayId = intent.getIntExtra("display_id", display?.displayId ?: 0)
+        setContent {
+            MaterialTheme {
+                Surface(color = background, modifier = Modifier.fillMaxSize()) {
+                    DesktopSettingsScreen(
+                        launchDisplayId = launchDisplayId,
+                        card = card,
+                        accent = accent,
+                        onOpenEtherealWindow = { openEtherealWindowSettings(launchDisplayId) },
+                        onOpenOverlayPermission = { openOverlayPermission() },
+                        onRestartOverlay = { restartDesktopOverlay(launchDisplayId) },
+                        onClose = { finish() },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun openEtherealWindowSettings(displayId: Int) {
+        val launchIntent = packageManager.getLaunchIntentForPackage("jp.kirin.ethereal.window")
+            ?: return
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && displayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+        } else {
+            null
+        }
+        runCatching { startActivity(launchIntent, opts) }
+    }
+
+    private fun openOverlayPermission() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
+    }
+
+    private fun restartDesktopOverlay(displayId: Int) {
+        val intent = Intent().apply {
+            setClassName(packageName, "dev.ethereal.lapdock.DesktopOverlayService")
+            if (displayId > 0) putExtra("display_id", displayId)
+        }
+        runCatching { ContextCompat.startForegroundService(this, intent) }
+    }
+}
+
+@Composable
+private fun DesktopSettingsScreen(
+    launchDisplayId: Int,
+    card: Color,
+    accent: Color,
+    onOpenEtherealWindow: () -> Unit,
+    onOpenOverlayPermission: () -> Unit,
+    onRestartOverlay: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    var position by remember { mutableStateOf(DesktopPrefs.taskbarPosition(context)) }
+    var taskbarSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarSizeDp(context)) }
+    var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context)) }
+    var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
+    var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
+    val overlayAllowed = Settings.canDrawOverlays(context)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Ethereal Desktop 設定",
+                color = accent,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            OutlinedButton(onClick = onClose) {
+                Text("閉じる", color = accent)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(card, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("タスクバー (Windows 風)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+
+            Text("配置位置（変更すると即反映）", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SelectChip("下 (横)", position == TaskbarPosition.BOTTOM, accent) {
+                    position = TaskbarPosition.BOTTOM
+                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.BOTTOM)
+                }
+                SelectChip("左 (縦)", position == TaskbarPosition.LEFT, accent) {
+                    position = TaskbarPosition.LEFT
+                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.LEFT)
+                }
+            }
+
+            Text("サイズ (dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(44, 52, 60).forEach { dp ->
+                    SelectChip("${dp}dp", taskbarSizeDp == dp, accent) {
+                        taskbarSizeDp = dp
+                        DesktopPrefs.setTaskbarSizeDp(context, dp)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("自動隠蔽 (作業領域100%)", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = autoHide,
+                    onCheckedChange = {
+                        autoHide = it
+                        DesktopPrefs.setTaskbarAutoHide(context, it)
+                    },
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(card, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("ミニマルタイトルバー", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("タイトルバー表示", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = titleBarEnabled,
+                    onCheckedChange = {
+                        titleBarEnabled = it
+                        DesktopPrefs.setTitleBarEnabled(context, it)
+                    },
+                )
+            }
+            Text("高さ (dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(28, 32, 38).forEach { dp ->
+                    SelectChip("${dp}dp", titleBarHeightDp == dp, accent) {
+                        titleBarHeightDp = dp
+                        DesktopPrefs.setTitleBarHeightDp(context, dp)
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(card, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("スナップ・オーバーレイ連携", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "オーバーレイ権限: ${if (overlayAllowed) "許可済み" else "未許可"} / 表示ディスプレイ: $launchDisplayId",
+                color = Color(0xFF8A97A3),
+                fontSize = 13.sp,
+            )
+            if (!overlayAllowed) {
+                Button(
+                    onClick = onOpenOverlayPermission,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD98A3C)),
+                ) {
+                    Text("オーバーレイ権限を許可する")
+                }
+            }
+            Button(
+                onClick = onOpenEtherealWindow,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = accent),
+            ) {
+                Text("EtherealWindow (スナップ設定) を開く")
+            }
+            OutlinedButton(
+                onClick = onRestartOverlay,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("デスクトップUIを再起動 / 反映", color = accent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectChip(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) accent else Color(0xFF2A343E),
+            contentColor = if (selected) Color.White else Color(0xFF8A97A3),
+        ),
+    ) {
+        Text(label)
+    }
+}
