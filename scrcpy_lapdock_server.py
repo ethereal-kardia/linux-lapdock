@@ -82,6 +82,55 @@ def parse_latest_scrcpy_display_id(dumpsys_containers: str) -> Optional[int]:
     return best_id
 
 
+def is_device_unpowered(dumpsys_battery: str) -> bool:
+    """`dumpsys battery` で AC/USB/Wireless/Dock いずれも非給電 (false) なら True を返す。"""
+    seen_any = False
+    for line in dumpsys_battery.splitlines():
+        stripped = line.strip()
+        for prefix in ("AC powered:", "USB powered:", "Wireless powered:", "Dock powered:"):
+            if stripped.startswith(prefix):
+                seen_any = True
+                val = stripped.split(":", 1)[1].strip().lower()
+                if val == "true":
+                    return False
+    return seen_any
+
+
+def find_connected_typec_power_role_paths(typec_root: Path = Path("/sys/class/typec")) -> list[Path]:
+    """パートナー接続中の USB-C ポートの `power_role` sysfs パス一覧を返す。"""
+    if not typec_root.exists():
+        return []
+    paths: list[Path] = []
+    for entry in sorted(typec_root.iterdir()):
+        if not entry.name.startswith("port") or "-" in entry.name:
+            continue
+        partner = typec_root / f"{entry.name}-partner"
+        role_file = entry / "power_role"
+        if partner.exists() and role_file.exists():
+            paths.append(role_file)
+    return paths
+
+
+def _ensure_usb_power_source(
+    adb_bin: str,
+    serial: str,
+    typec_root: Path = Path("/sys/class/typec"),
+) -> bool:
+    """接続端末が非給電なら USB-C ポートの power_role を source に書き戻して PD 再ネゴシエーションを試みる。"""
+    batt_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "battery"], timeout=8.0)
+    if batt_res.returncode != 0 or not is_device_unpowered(batt_res.stdout):
+        return False
+    triggered = False
+    for role_path in find_connected_typec_power_role_paths(typec_root):
+        try:
+            role_path.write_text("source\n", encoding="utf-8")
+            print(f"[scrcpy-lapdock] Detected unpowered device; requested PD source on {role_path}", flush=True)
+            triggered = True
+        except OSError as exc:
+            print(f"[scrcpy-lapdock] PD source recovery failed on {role_path}: {exc}", file=sys.stderr, flush=True)
+    return triggered
+
+
 def parse_external_mouse_descriptors(dumpsys_input: str) -> list[str]:
     """`dumpsys input` の EventHub セクションから外部マウス (scrcpy UHID 除く) の Descriptor を抽出する。"""
     descriptors: list[str] = []
@@ -239,8 +288,13 @@ def _assoc_worker(
             )
 
     configured_display_id: Optional[int] = None
+    last_pd_check = 0.0
     while not stop_event.is_set():
         try:
+            now = time.monotonic()
+            if now - last_pd_check >= 30.0:
+                _ensure_usb_power_source(adb_bin, serial)
+                last_pd_check = now
             disp_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "display"], timeout=10.0)
             inp_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "input"], timeout=10.0)
             if disp_res.returncode == 0 and inp_res.returncode == 0:

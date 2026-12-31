@@ -157,3 +157,37 @@ def test_input_association_syncer_deduplicates_and_rebinds_on_new_display() -> N
     fourth = syncer.sync_once("SER", disp_13, dumpsys_input, lambda d, u: calls.append((d, u)))
     assert fourth == [("desc_naga", disp_13)]
     assert len(calls) == 3
+
+
+def test_is_device_unpowered() -> None:
+    unpowered = (
+        "Current Battery Service state:\n"
+        "  AC powered: false\n"
+        "  USB powered: false\n"
+        "  Wireless powered: false\n"
+        "  Dock powered: false\n"
+    )
+    assert srv.is_device_unpowered(unpowered) is True
+
+    charging = (
+        "  AC powered: true\n"
+        "  USB powered: false\n"
+    )
+    assert srv.is_device_unpowered(charging) is False
+
+    assert srv.is_device_unpowered("") is False
+
+
+def test_find_connected_typec_power_role_paths(tmp_path: Path) -> None:
+    port0 = tmp_path / "port0"
+    port0.mkdir()
+    (port0 / "power_role").write_text("sink\n", encoding="utf-8")
+
+    port1 = tmp_path / "port1"
+    port1.mkdir()
+    (port1 / "power_role").write_text("source\n", encoding="utf-8")
+    (tmp_path / "port1-partner").mkdir()
+
+    assert srv.find_connected_typec_power_role_paths(tmp_path) == [
+        tmp_path / "port1" / "power_role"
+    ]
