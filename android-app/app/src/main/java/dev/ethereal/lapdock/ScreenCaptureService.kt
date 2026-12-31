@@ -18,12 +18,12 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.view.Surface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.view.Surface
 import androidx.core.app.NotificationCompat
 
 class ScreenCaptureService : Service() {
@@ -59,6 +59,15 @@ class ScreenCaptureService : Service() {
 
     private var width = 0
     private var height = 0
+    private var configMaxLongSide = 0
+    private var configFps = 60
+    private var configBitrateMbps = 12
+    private var configPort = 8080
+    private var hostWidth = 0
+    private var hostHeight = 0
+
+    private val encoderLock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -86,7 +95,6 @@ class ScreenCaptureService : Service() {
         createNotificationChannel()
         val notification = buildNotification()
 
-        // startForeground MUST happen before getMediaProjection (Android 14+ requirement).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIF_ID,
@@ -100,10 +108,13 @@ class ScreenCaptureService : Service() {
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
         @Suppress("DEPRECATION")
         val resultData = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
-        val maxLongSide = intent.getIntExtra(EXTRA_MAX_LONG_SIDE, 1920)
-        val fps = intent.getIntExtra(EXTRA_FPS, 60)
-        val bitrateMbps = intent.getIntExtra(EXTRA_BITRATE_MBPS, 8)
-        val port = intent.getIntExtra(EXTRA_PORT, 8080)
+        configMaxLongSide = intent.getIntExtra(EXTRA_MAX_LONG_SIDE, 0)
+        configFps = intent.getIntExtra(EXTRA_FPS, 60)
+        configBitrateMbps = intent.getIntExtra(EXTRA_BITRATE_MBPS, 12)
+        configPort = intent.getIntExtra(EXTRA_PORT, 8080)
+        val prevState = StreamStateHolder.state.value
+        hostWidth = prevState.hostWidth
+        hostHeight = prevState.hostHeight
 
         if (resultData == null) {
             StreamStateHolder.setError("No media projection data")
@@ -116,7 +127,6 @@ class ScreenCaptureService : Service() {
             val projectionManager =
                 getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
-            // Register the callback BEFORE creating the virtual display.
             val projection = projectionManager.getMediaProjection(resultCode, resultData)
                 ?: run {
                     StreamStateHolder.setError("MediaProjection could not be obtained")
@@ -131,47 +141,8 @@ class ScreenCaptureService : Service() {
                         stopSelf()
                     }
                 },
-                Handler(Looper.getMainLooper()),
+                mainHandler,
             )
-
-            // Determine aligned capture size from display metrics.
-            val metrics = resources.displayMetrics
-            val (w, h) = computeAlignedSize(metrics.widthPixels, metrics.heightPixels, maxLongSide)
-            width = w
-            height = h
-
-            // Configure and start the H.264 encoder.
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
-            format.setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
-            )
-            format.setInteger(MediaFormat.KEY_BIT_RATE, bitrateMbps * 1_000_000)
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            // Keep decoder parser flushed during static screens (33ms repeat interval).
-            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33_333L)
-            try {
-                format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            } catch (_: Exception) {
-                // KEY_MAX_B_FRAMES not supported on all devices.
-            }
-            try {
-                format.setInteger(MediaFormat.KEY_LATENCY, 0)
-            } catch (_: Exception) {
-                // KEY_LATENCY not supported on all devices.
-            }
-            try {
-                format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            } catch (_: Exception) {
-                // KEY_PRIORITY not supported on all devices.
-            }
-
-            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            inputSurface = encoder.createInputSurface()
-            encoder.start()
-            codec = encoder
 
             val requestKeyFrame: () -> Unit = {
                 try {
@@ -185,9 +156,8 @@ class ScreenCaptureService : Service() {
                 }
             }
 
-            // Start the TCP streaming server and wire key-frame requests to the encoder.
             val streamServer = H264StreamServer(
-                port = port,
+                port = configPort,
                 onClientChanged = { connected, addr ->
                     StreamStateHolder.setClient(connected, addr)
                 },
@@ -196,7 +166,6 @@ class ScreenCaptureService : Service() {
             streamServer.start()
             server = streamServer
 
-            // Start USB AOA Bulk sink in parallel when a Lapdock accessory is attached.
             val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
             val sink = UsbAccessoryStreamSink(
                 usbManager = usbManager,
@@ -206,6 +175,16 @@ class ScreenCaptureService : Service() {
                     }
                 },
                 onRequestKeyFrame = requestKeyFrame,
+                onHostResolution = { hw, hh ->
+                    if (hw != hostWidth || hh != hostHeight) {
+                        hostWidth = hw
+                        hostHeight = hh
+                        StreamStateHolder.update {
+                            it.copy(hostWidth = hw, hostHeight = hh)
+                        }
+                        mainHandler.post { reconfigureIfNeeded() }
+                    }
+                },
             )
             aoaSink = sink
             sink.openIfAvailable()
@@ -225,34 +204,9 @@ class ScreenCaptureService : Service() {
             }
             usbDetachReceiver = detachReceiver
 
-            // Mirror the display into the encoder input surface.
-            val dpi = metrics.densityDpi
-            virtualDisplay = projection.createVirtualDisplay(
-                "EtherealLapdock",
-                w,
-                h,
-                dpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                inputSurface,
-                null,
-                null,
-            )
-
             running = true
-
-            // Update UI state.
-            StreamStateHolder.update {
-                it.copy(
-                    isStreaming = true,
-                    width = w,
-                    height = h,
-                    port = port,
-                    localAddresses = listLocalIpv4Addresses(),
-                    lastError = null,
-                )
-            }
-
-            startReadLoop()
+            val (w, h) = resolveCurrentTargetSize()
+            startEncoderPipeline(projection, w, h)
         } catch (e: Exception) {
             StreamStateHolder.setError(e.message ?: "Failed to start streaming")
             stopStreaming()
@@ -260,34 +214,173 @@ class ScreenCaptureService : Service() {
         }
     }
 
-    private fun startReadLoop() {
+    private fun resolveCurrentTargetSize(): Pair<Int, Int> {
+        return computeTargetCaptureSize(
+            maxLongSide = configMaxLongSide,
+            hostWidth = hostWidth,
+            hostHeight = hostHeight,
+        )
+    }
+
+    private fun startEncoderPipeline(projection: MediaProjection, w: Int, h: Int) {
+        synchronized(encoderLock) {
+            releaseEncoderOnlyLocked(releaseVirtualDisplay = false)
+            width = w
+            height = h
+
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+            format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+            )
+            format.setInteger(MediaFormat.KEY_BIT_RATE, configBitrateMbps * 1_000_000)
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, configFps)
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33_333L)
+            try {
+                format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            } catch (_: Exception) {
+                // Ignore.
+            }
+            try {
+                format.setInteger(MediaFormat.KEY_LATENCY, 0)
+            } catch (_: Exception) {
+                // Ignore.
+            }
+            try {
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            } catch (_: Exception) {
+                // Ignore.
+            }
+
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = encoder.createInputSurface()
+            encoder.start()
+            codec = encoder
+            inputSurface = surface
+
+            val dpi = resources.displayMetrics.densityDpi
+            val existingVd = virtualDisplay
+            if (existingVd != null) {
+                existingVd.resize(w, h, dpi)
+                existingVd.setSurface(surface)
+            } else {
+                virtualDisplay = projection.createVirtualDisplay(
+                    "EtherealLapdock",
+                    w,
+                    h,
+                    dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    surface,
+                    null,
+                    null,
+                )
+            }
+
+            StreamStateHolder.update {
+                it.copy(
+                    isStreaming = true,
+                    width = w,
+                    height = h,
+                    port = configPort,
+                    hostWidth = hostWidth,
+                    hostHeight = hostHeight,
+                    localAddresses = listLocalIpv4Addresses(),
+                    lastError = null,
+                )
+            }
+
+            startReadLoop(encoder)
+        }
+    }
+
+    private fun reconfigureIfNeeded() {
+        if (!running) return
+        val projection = mediaProjection ?: return
+        val (newW, newH) = resolveCurrentTargetSize()
+        if (newW == width && newH == height) return
+        try {
+            startEncoderPipeline(projection, newW, newH)
+        } catch (e: Exception) {
+            StreamStateHolder.setError(e.message ?: "Failed to reconfigure encoder")
+        }
+    }
+
+    private fun releaseEncoderOnlyLocked(releaseVirtualDisplay: Boolean) {
+        val oldThread = readThread
+        readThread = null
+        try {
+            oldThread?.interrupt()
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        if (releaseVirtualDisplay) {
+            try {
+                virtualDisplay?.release()
+            } catch (_: Exception) {
+                // Ignore.
+            }
+            virtualDisplay = null
+        } else {
+            try {
+                virtualDisplay?.setSurface(null)
+            } catch (_: Exception) {
+                // Ignore.
+            }
+        }
+        try {
+            inputSurface?.release()
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        inputSurface = null
+        try {
+            codec?.stop()
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        try {
+            codec?.release()
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        codec = null
+    }
+
+    private fun startReadLoop(encoder: MediaCodec) {
         val thread = Thread {
-            val encoder = codec ?: return@Thread
             val info = MediaCodec.BufferInfo()
-            val buffer = ByteArray(1024 * 1024)
-            while (running) {
+            val buffer = ByteArray(2 * 1024 * 1024)
+            while (running && codec === encoder && !Thread.currentThread().isInterrupted) {
                 val outIndex = try {
                     encoder.dequeueOutputBuffer(info, 10_000L)
                 } catch (_: IllegalStateException) {
                     break
+                } catch (_: Exception) {
+                    break
                 }
 
                 if (outIndex >= 0) {
-                    val codecBuffer = encoder.getOutputBuffer(outIndex)
-                    if (codecBuffer != null && info.size > 0) {
-                        codecBuffer.position(info.offset)
-                        codecBuffer.limit(info.offset + info.size)
-                        val size = minOf(info.size, buffer.size)
-                        codecBuffer.get(buffer, 0, size)
-                        val data = if (size == buffer.size) buffer.copyOf() else buffer.copyOf(size)
-                        val isConfig =
-                            (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        server?.sendFrame(data, isConfig)
-                        aoaSink?.sendFrame(data, isConfig)
+                    try {
+                        val codecBuffer = encoder.getOutputBuffer(outIndex)
+                        if (codecBuffer != null && info.size > 0) {
+                            codecBuffer.position(info.offset)
+                            codecBuffer.limit(info.offset + info.size)
+                            val size = minOf(info.size, buffer.size)
+                            codecBuffer.get(buffer, 0, size)
+                            val data =
+                                if (size == buffer.size) buffer.copyOf() else buffer.copyOf(size)
+                            val isConfig =
+                                (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            server?.sendFrame(data, isConfig)
+                            aoaSink?.sendFrame(data, isConfig)
+                        }
+                        encoder.releaseOutputBuffer(outIndex, false)
+                    } catch (_: Exception) {
+                        break
                     }
-                    encoder.releaseOutputBuffer(outIndex, false)
                 }
-                // INFO_TRY_AGAIN_LATER / INFO_OUTPUT_FORMAT_CHANGED: keep looping.
             }
         }
         thread.isDaemon = true
@@ -329,38 +422,9 @@ class ScreenCaptureService : Service() {
     private fun stopStreaming() {
         running = false
 
-        try {
-            readThread?.interrupt()
-        } catch (_: Exception) {
-            // Ignore.
+        synchronized(encoderLock) {
+            releaseEncoderOnlyLocked(releaseVirtualDisplay = true)
         }
-        readThread = null
-
-        try {
-            virtualDisplay?.release()
-        } catch (_: Exception) {
-            // Ignore.
-        }
-        virtualDisplay = null
-
-        try {
-            inputSurface?.release()
-        } catch (_: Exception) {
-            // Ignore.
-        }
-        inputSurface = null
-
-        try {
-            codec?.stop()
-        } catch (_: Exception) {
-            // Ignore.
-        }
-        try {
-            codec?.release()
-        } catch (_: Exception) {
-            // Ignore.
-        }
-        codec = null
 
         try {
             usbDetachReceiver?.let { unregisterReceiver(it) }

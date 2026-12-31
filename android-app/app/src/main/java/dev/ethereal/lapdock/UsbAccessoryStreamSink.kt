@@ -16,6 +16,19 @@ const val AOA_TARGET_MODEL = "EtherealLapdock"
 const val MAX_AOA_CHUNK_BYTES = 16384
 const val CMD_REQUEST_KEYFRAME: Byte = 'K'.code.toByte()
 
+private val HOST_RES_REGEX = Regex("""R(\d{3,5})[xX](\d{3,5})""")
+
+/**
+ * ホストから AOA Bulk OUT で届く解像度通知 ("R3840x2400") をパースする。
+ */
+fun parseHostResolutionCommand(text: String): Pair<Int, Int>? {
+    val match = HOST_RES_REGEX.find(text) ?: return null
+    val w = match.groupValues[1].toIntOrNull() ?: return null
+    val h = match.groupValues[2].toIntOrNull() ?: return null
+    if (w < 320 || h < 240) return null
+    return w to h
+}
+
 internal data class OutboundFrame(
     val data: ByteArray,
     val isConfig: Boolean,
@@ -43,6 +56,7 @@ class AoaBulkStreamSession(
     private val output: OutputStream,
     private val input: InputStream?,
     private val onRequestKeyFrame: () -> Unit,
+    private val onHostResolution: (width: Int, height: Int) -> Unit = { _, _ -> },
     private val onClosed: (Throwable?) -> Unit = {},
     private val maxChunkBytes: Int = MAX_AOA_CHUNK_BYTES,
     maxQueueFrames: Int = 30,
@@ -88,15 +102,24 @@ class AoaBulkStreamSession(
         if (input != null) {
             val reader = Thread {
                 val buf = ByteArray(256)
+                val lineBuf = StringBuilder()
                 try {
                     while (running && !closed.get()) {
                         val n = input.read(buf)
                         if (n < 0) break
                         var requested = false
                         for (i in 0 until n) {
-                            if (buf[i] == CMD_REQUEST_KEYFRAME) {
+                            val b = buf[i]
+                            if (b == CMD_REQUEST_KEYFRAME) {
                                 requested = true
-                                break
+                            } else if (b == '\n'.code.toByte() || b == '\r'.code.toByte()) {
+                                val parsed = parseHostResolutionCommand(lineBuf.toString())
+                                lineBuf.setLength(0)
+                                if (parsed != null) {
+                                    onHostResolution(parsed.first, parsed.second)
+                                }
+                            } else if (lineBuf.length < 32) {
+                                lineBuf.append(b.toInt().toChar())
                             }
                         }
                         if (requested) {
@@ -180,6 +203,7 @@ class UsbAccessoryStreamSink(
     private val usbManager: UsbManager,
     private val onConnectionChanged: (connected: Boolean, label: String?) -> Unit,
     private val onRequestKeyFrame: () -> Unit,
+    private val onHostResolution: (width: Int, height: Int) -> Unit = { _, _ -> },
 ) {
     private val lock = Any()
 
@@ -216,6 +240,7 @@ class UsbAccessoryStreamSink(
                 output = outStream,
                 input = inStream,
                 onRequestKeyFrame = onRequestKeyFrame,
+                onHostResolution = onHostResolution,
                 onClosed = {
                     synchronized(lock) {
                         if (pfd === descriptor) {

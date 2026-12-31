@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class StreamConfig(
-    val maxLongSide: Int = 1920,
+    val maxLongSide: Int = 0,
     val fps: Int = 60,
-    val bitrateMbps: Int = 8,
+    val bitrateMbps: Int = 12,
     val port: Int = 8080,
 )
 
@@ -20,6 +20,8 @@ data class StreamUiState(
     val aoaDetected: Boolean = false,
     val aoaConnected: Boolean = false,
     val aoaLabel: String? = null,
+    val hostWidth: Int = 0,
+    val hostHeight: Int = 0,
     val localAddresses: List<String> = emptyList(),
     val usbTethering: UsbTetheringStatus = UsbTetheringStatus(active = false),
     val width: Int = 0,
@@ -71,6 +73,36 @@ fun computeAlignedSize(displayWidth: Int, displayHeight: Int, maxLongSide: Int):
     if (height < 16) height = 16
 
     return width to height
+}
+
+/**
+ * ホスト（ノートPC）の横向き解像度・アスペクト比を基準に配信解像度を 16 の倍数で算出する。
+ * スマホ本体の縦横回転には追従せず、常に横向き (width >= height) で出力する。
+ * - hostWidth / hostHeight が未通知 (<= 0) の場合はフォールバックとして横 1920x1080 を基準にする。
+ * - maxLongSide == 0 (自動) の場合はホスト解像度そのまま（長辺上限 3840）を 16 の倍数で返す。
+ * - maxLongSide > 0 (4K/2.5K/1080p/720p) の場合はホストのアスペクト比を維持して長辺を合わせる。
+ */
+fun computeTargetCaptureSize(
+    maxLongSide: Int,
+    hostWidth: Int = 0,
+    hostHeight: Int = 0,
+): Pair<Int, Int> {
+    val hasHost = hostWidth > 0 && hostHeight > 0
+    val baseW = if (hasHost) maxOf(hostWidth, hostHeight) else 1920
+    val baseH = if (hasHost) minOf(hostWidth, hostHeight) else 1080
+
+    val targetLongSide = if (maxLongSide > 0) {
+        minOf(maxLongSide, 3840)
+    } else {
+        minOf(baseW, 3840)
+    }
+
+    val scale = targetLongSide.toDouble() / baseW.toDouble()
+    var w = ((baseW * scale).toInt() / 16) * 16
+    var h = ((baseH * scale).toInt() / 16) * 16
+    if (w < 16) w = 16
+    if (h < 16) h = 16
+    return w to h
 }
 
 fun listLocalIpv4Addresses(): List<String> {

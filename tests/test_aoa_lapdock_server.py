@@ -137,6 +137,38 @@ class TestAoaLapdockVideoLoop(unittest.TestCase):
         self.assertTrue(mod.AOA_STRINGS[1].startswith(b"EtherealLapdock"))
         self.assertTrue(mod.DEFAULT_VIDEO_CMD.endswith(" -"))
 
+    def test_detect_drm_resolution_and_notify(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = os.path.join(tmp, "card1-eDP-1")
+            os.makedirs(conn)
+            with open(os.path.join(conn, "status"), "w", encoding="utf-8") as f:
+                f.write("connected\n")
+            with open(os.path.join(conn, "modes"), "w", encoding="utf-8") as f:
+                f.write("3840x2400\n1920x1200\n")
+            self.assertEqual(mod.detect_drm_resolution(tmp), (3840, 2400))
+
+        notified = []
+
+        class _ResTransport(_FakeTransport):
+            def send_host_resolution(self, width, height, timeout_ms=200):
+                notified.append((width, height))
+                return True
+
+        transport = _ResTransport([b"\x00\x00\x00\x01sps"])
+        stop_ev = threading.Event()
+        disc_ev = threading.Event()
+        mod.run_video_loop(
+            transport,
+            ["mpv", "-"],
+            stop_ev,
+            disc_ev,
+            popen_fn=lambda cmd, stdin=None: _FakePipeProc(cmd, stdin=stdin),
+            host_resolution=(3840, 2400),
+        )
+        self.assertEqual(notified, [(3840, 2400), (3840, 2400)])
+
 
 if __name__ == "__main__":
     unittest.main()

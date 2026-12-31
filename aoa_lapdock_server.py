@@ -11,7 +11,10 @@
 import argparse
 import ctypes
 import ctypes.util
+import glob
 import logging
+import os
+import re
 import shlex
 import signal
 import subprocess
@@ -299,6 +302,23 @@ class AoaLapdockTransport:
         )
         return rc == 0 and transferred.value == 1
 
+    def send_host_resolution(self, width: int, height: int, timeout_ms: int = 200) -> bool:
+        """Bulk OUT エンドポイントへホスト解像度通知 ('R<W>x<H>\n') を送信する。"""
+        if not self._handle or width <= 0 or height <= 0:
+            return False
+        payload = f"R{width}x{height}\n".encode("ascii")
+        data = (ctypes.c_ubyte * len(payload))(*payload)
+        transferred = ctypes.c_int(0)
+        rc = self._lib.libusb_bulk_transfer(
+            self._handle,
+            self.bulk_out_ep,
+            data,
+            len(payload),
+            ctypes.byref(transferred),
+            timeout_ms,
+        )
+        return rc == 0 and transferred.value == len(payload)
+
     def close(self):
         """登録済み HID を解除し、Interface をリリースして USB ハンドルを閉じる。"""
         if self._handle:
@@ -322,6 +342,37 @@ class AoaLapdockTransport:
         if self._ctx:
             self._lib.libusb_exit(self._ctx)
             self._ctx = None
+
+
+def parse_resolution_arg(text: str) -> tuple[int, int] | None:
+    """'3840x2400' のような解像度文字列を (width, height) にパースする。"""
+    m = re.fullmatch(r"\s*(\d{3,5})\s*[xX]\s*(\d{3,5})\s*", text or "")
+    if not m:
+        return None
+    w, h = int(m.group(1)), int(m.group(2))
+    if w < 320 or h < 240:
+        return None
+    return (w, h)
+
+
+def detect_drm_resolution(drm_root: str = "/sys/class/drm") -> tuple[int, int] | None:
+    """/sys/class/drm 配下の接続中コネクタからネイティブ解像度 (W, H) を自動取得する。"""
+    pattern = os.path.join(drm_root, "card*-*")
+    for conn_dir in sorted(glob.glob(pattern)):
+        status_path = os.path.join(conn_dir, "status")
+        modes_path = os.path.join(conn_dir, "modes")
+        try:
+            with open(status_path, "r", encoding="utf-8") as sf:
+                if sf.read().strip() != "connected":
+                    continue
+            with open(modes_path, "r", encoding="utf-8") as mf:
+                for line in mf:
+                    res = parse_resolution_arg(line.strip())
+                    if res is not None:
+                        return res
+        except OSError:
+            continue
+    return None
 
 
 def _stop_player(proc):
@@ -354,8 +405,14 @@ def run_video_loop(
     read_timeout_ms: int = 500,
     popen_fn=subprocess.Popen,
     monotonic_fn=time.monotonic,
+    host_resolution: tuple[int, int] | None = None,
 ):
     """Bulk IN の H.264 ストリームを mpv の stdin へ流し込む映像ループ。"""
+    if host_resolution is not None and hasattr(transport, "send_host_resolution"):
+        try:
+            transport.send_host_resolution(host_resolution[0], host_resolution[1])
+        except Exception:  # noqa: BLE001
+            pass
     try:
         transport.send_keyframe_request()
     except Exception:  # noqa: BLE001
@@ -376,6 +433,11 @@ def run_video_loop(
                     _stop_player(proc)
                     proc = popen_fn(video_cmd, stdin=subprocess.PIPE)
                     LOG.info("映像プレーヤーを起動しました (pid=%s)", proc.pid)
+                    if host_resolution is not None and hasattr(transport, "send_host_resolution"):
+                        try:
+                            transport.send_host_resolution(host_resolution[0], host_resolution[1])
+                        except Exception:  # noqa: BLE001
+                            pass
                     try:
                         transport.send_keyframe_request()
                     except Exception:  # noqa: BLE001
@@ -441,6 +503,11 @@ def parse_args() -> argparse.Namespace:
         help="映像転送を無効化し HID のみ動作させる (デバッグ用)",
     )
     ap.add_argument(
+        "--resolution",
+        default="",
+        help="Android へ通知するホスト解像度 WxH (未指定時は /sys/class/drm から自動検出)",
+    )
+    ap.add_argument(
         "--probe",
         action="store_true",
         help="AOA モード切替＆検出のみ実行して終了",
@@ -459,6 +526,11 @@ def serve_forever(args):
     signal.signal(signal.SIGTERM, handler)
     escape_codes = {int(k) for k in args.escape_keys.split(",")}
     video_cmd_list = shlex.split(args.video_cmd)
+    host_resolution = (
+        parse_resolution_arg(args.resolution) if args.resolution else detect_drm_resolution()
+    )
+    if host_resolution is not None:
+        LOG.info("ホスト解像度を検出: %dx%d", host_resolution[0], host_resolution[1])
     transport = AoaLapdockTransport()
     LOG.info("Waiting for USB AOA v2 Android device...")
     try:
@@ -479,6 +551,7 @@ def serve_forever(args):
                         disconnect_event,
                         args.idle_timeout,
                     ),
+                    kwargs={"host_resolution": host_resolution},
                     daemon=True,
                 )
                 video_thread.start()

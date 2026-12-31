@@ -80,9 +80,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var maxLongSide by mutableStateOf(1920)
+    // 0 = ホスト解像度自動合わせ
+    private var maxLongSide by mutableStateOf(0)
     private var fps by mutableStateOf(60)
-    private var bitrateMbps by mutableStateOf(8)
+    private var bitrateMbps by mutableStateOf(12)
     private var port by mutableStateOf(8080)
 
     private val captureLauncher = registerForActivityResult(
@@ -353,8 +354,13 @@ private fun StatusCard(state: StreamUiState, card: Color, accent: Color) {
             fontWeight = FontWeight.Bold,
         )
         if (state.isStreaming && state.width > 0) {
+            val hostInfo = if (state.hostWidth > 0 && state.hostHeight > 0) {
+                " (ホスト: ${state.hostWidth}x${state.hostHeight})"
+            } else {
+                ""
+            }
             Text(
-                text = "${state.width}x${state.height} @ ${state.port}",
+                text = "${state.width}x${state.height}$hostInfo",
                 color = Color(0xFF8A97A3),
                 fontSize = 14.sp,
             )
@@ -397,6 +403,11 @@ private fun SettingsCard(
 
         Text("解像度", color = Color(0xFF8A97A3), fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OptionButton("自動", maxLongSide == 0, locked, accent) { onSelectMaxLongSide(0) }
+            OptionButton("4K", maxLongSide == 3840, locked, accent) { onSelectMaxLongSide(3840) }
+            OptionButton("2.5K", maxLongSide == 2560, locked, accent) { onSelectMaxLongSide(2560) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OptionButton("1080p", maxLongSide == 1920, locked, accent) { onSelectMaxLongSide(1920) }
             OptionButton("720p", maxLongSide == 1280, locked, accent) { onSelectMaxLongSide(1280) }
         }
@@ -409,9 +420,10 @@ private fun SettingsCard(
 
         Text("ビットレート", color = Color(0xFF8A97A3), fontSize = 14.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OptionButton("16M", bitrateMbps == 16, locked, accent) { onSelectBitrate(16) }
+            OptionButton("12M", bitrateMbps == 12, locked, accent) { onSelectBitrate(12) }
             OptionButton("8M", bitrateMbps == 8, locked, accent) { onSelectBitrate(8) }
             OptionButton("4M", bitrateMbps == 4, locked, accent) { onSelectBitrate(4) }
-            OptionButton("12M", bitrateMbps == 12, locked, accent) { onSelectBitrate(12) }
         }
 
         if (locked) {
