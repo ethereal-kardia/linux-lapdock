@@ -254,6 +254,8 @@ public final class WindowMgrServer {
         if ("POST".equals(method) && "/task/launch".equals(path)) {
             String pkg = jsonString(body, "packageName", "");
             int did = jsonInt(body, "displayId", -1);
+            int mode = jsonInt(body, "windowingMode", 5);
+            if (mode != 1 && mode != 5) mode = 5;
             if (did < 0) did = inspectDisplay(-1).displayId;
             if (pkg.isEmpty() || did < 0) {
                 return "{\"ok\":false,\"error\":\"invalid packageName or displayId\"}";
@@ -266,17 +268,23 @@ public final class WindowMgrServer {
                     component = tr;
                 }
             }
+            String modeStr = String.valueOf(mode);
             String out;
             if (!component.isEmpty()) {
                 out = runCmd("am", "start", "--display", String.valueOf(did),
-                        "--windowingMode", "5", "-n", component);
+                        "--windowingMode", modeStr, "-n", component);
+            } else if (mode == 1) {
+                out = runCmd("am", "start", "--display", String.valueOf(did),
+                        "--windowingMode", modeStr, "-a", "android.intent.action.MAIN",
+                        "-c", "android.intent.category.HOME", pkg);
             } else {
                 out = runCmd("am", "start", "--display", String.valueOf(did),
-                        "--windowingMode", "5", "-a", "android.intent.action.MAIN",
+                        "--windowingMode", modeStr, "-a", "android.intent.action.MAIN",
                         "-c", "android.intent.category.LAUNCHER", pkg);
             }
             return "{\"ok\":true,\"packageName\":\"" + esc(pkg) + "\",\"component\":\"" + esc(component)
-                    + "\",\"displayId\":" + did + ",\"output\":\"" + esc(out.trim()) + "\"}";
+                    + "\",\"displayId\":" + did + ",\"windowingMode\":" + mode
+                    + ",\"output\":\"" + esc(out.trim()) + "\"}";
         }
         return "{\"ok\":false,\"error\":\"not found\"}";
     }
