@@ -1,0 +1,92 @@
+package dev.ethereal.lapdock
+
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UsbAccessoryStreamSinkTest {
+
+    @Test
+    fun writeChunkedSplitsLargePayloadInto16KbChunks() {
+        val chunkSizes = mutableListOf<Int>()
+        val combined = ByteArrayOutputStream()
+        val recordingOut = object : OutputStream() {
+            override fun write(b: Int) {
+                chunkSizes.add(1)
+                combined.write(b)
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                chunkSizes.add(len)
+                combined.write(b, off, len)
+            }
+        }
+
+        val payload = ByteArray(40_000) { (it % 251).toByte() }
+        writeChunked(recordingOut, payload, maxChunkBytes = MAX_AOA_CHUNK_BYTES)
+
+        assertEquals(listOf(16384, 16384, 7232), chunkSizes)
+        assertArrayEquals(payload, combined.toByteArray())
+    }
+
+    @Test
+    fun sessionPipesFramesAndRespondsToKeyframeCommand() {
+        val outLatch = CountDownLatch(1)
+        val received = ByteArrayOutputStream()
+        val outStream = object : OutputStream() {
+            override fun write(b: Int) {
+                synchronized(received) { received.write(b) }
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                synchronized(received) {
+                    received.write(b, off, len)
+                    if (received.size() >= 12) {
+                        outLatch.countDown()
+                    }
+                }
+            }
+        }
+
+        val hostToAppOut = PipedOutputStream()
+        val appIn = PipedInputStream(hostToAppOut)
+        val keyframeCount = AtomicInteger(0)
+        val keyframeLatch = CountDownLatch(1)
+
+        val session = AoaBulkStreamSession(
+            output = outStream,
+            input = appIn,
+            onRequestKeyFrame = {
+                keyframeCount.incrementAndGet()
+                keyframeLatch.countDown()
+            },
+        )
+        session.start()
+
+        val sps = byteArrayOf(0, 0, 0, 1, 0x67, 0x42)
+        session.sendFrame(sps, isConfig = true)
+
+        // ホストから 'K' を送信して SPS 再送 + キーフレーム要求が走ることを確認
+        hostToAppOut.write(byteArrayOf(CMD_REQUEST_KEYFRAME))
+        hostToAppOut.flush()
+
+        assertTrue("keyframe callback timed out", keyframeLatch.await(3, TimeUnit.SECONDS))
+        assertTrue("output bytes timed out", outLatch.await(3, TimeUnit.SECONDS))
+        assertEquals(1, keyframeCount.get())
+
+        session.close()
+        hostToAppOut.close()
+
+        val allBytes = synchronized(received) { received.toByteArray() }
+        // 初回 SPS (6B) + 'K' 応答の再送 SPS (6B) = 12B
+        assertArrayEquals(sps + sps, allBytes)
+    }
+}

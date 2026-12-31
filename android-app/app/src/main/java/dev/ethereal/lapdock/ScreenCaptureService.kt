@@ -5,11 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.usb.UsbManager
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -28,6 +31,7 @@ class ScreenCaptureService : Service() {
     companion object {
         const val ACTION_START = "dev.ethereal.lapdock.action.START"
         const val ACTION_STOP = "dev.ethereal.lapdock.action.STOP"
+        const val ACTION_REFRESH_AOA = "dev.ethereal.lapdock.action.REFRESH_AOA"
 
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
@@ -46,6 +50,8 @@ class ScreenCaptureService : Service() {
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
     private var server: H264StreamServer? = null
+    private var aoaSink: UsbAccessoryStreamSink? = null
+    private var usbDetachReceiver: BroadcastReceiver? = null
     private var readThread: Thread? = null
 
     @Volatile
@@ -59,6 +65,11 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> handleStart(intent)
+            ACTION_REFRESH_AOA -> {
+                if (running) {
+                    aoaSink?.openIfAvailable()
+                }
+            }
             ACTION_STOP -> {
                 stopStreaming()
                 stopSelf()
@@ -162,26 +173,57 @@ class ScreenCaptureService : Service() {
             encoder.start()
             codec = encoder
 
+            val requestKeyFrame: () -> Unit = {
+                try {
+                    codec?.setParameters(
+                        Bundle().apply {
+                            putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                        },
+                    )
+                } catch (_: Exception) {
+                    // Encoder may not be ready yet.
+                }
+            }
+
             // Start the TCP streaming server and wire key-frame requests to the encoder.
             val streamServer = H264StreamServer(
                 port = port,
                 onClientChanged = { connected, addr ->
                     StreamStateHolder.setClient(connected, addr)
                 },
-                onRequestKeyFrame = {
-                    try {
-                        codec?.setParameters(
-                            Bundle().apply {
-                                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                            },
-                        )
-                    } catch (_: Exception) {
-                        // Encoder may not be ready yet.
-                    }
-                },
+                onRequestKeyFrame = requestKeyFrame,
             )
             streamServer.start()
             server = streamServer
+
+            // Start USB AOA Bulk sink in parallel when a Lapdock accessory is attached.
+            val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+            val sink = UsbAccessoryStreamSink(
+                usbManager = usbManager,
+                onConnectionChanged = { connected, label ->
+                    StreamStateHolder.update {
+                        it.copy(aoaConnected = connected, aoaLabel = label)
+                    }
+                },
+                onRequestKeyFrame = requestKeyFrame,
+            )
+            aoaSink = sink
+            sink.openIfAvailable()
+
+            val detachReceiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, recvIntent: Intent?) {
+                    if (recvIntent?.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED) {
+                        aoaSink?.stop()
+                    }
+                }
+            }
+            val detachFilter = IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(detachReceiver, detachFilter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(detachReceiver, detachFilter)
+            }
+            usbDetachReceiver = detachReceiver
 
             // Mirror the display into the encoder input surface.
             val dpi = metrics.densityDpi
@@ -241,6 +283,7 @@ class ScreenCaptureService : Service() {
                         val isConfig =
                             (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                         server?.sendFrame(data, isConfig)
+                        aoaSink?.sendFrame(data, isConfig)
                     }
                     encoder.releaseOutputBuffer(outIndex, false)
                 }
@@ -320,6 +363,20 @@ class ScreenCaptureService : Service() {
         codec = null
 
         try {
+            usbDetachReceiver?.let { unregisterReceiver(it) }
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        usbDetachReceiver = null
+
+        try {
+            aoaSink?.stop()
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        aoaSink = null
+
+        try {
             server?.stop()
         } catch (_: Exception) {
             // Ignore.
@@ -345,6 +402,8 @@ class ScreenCaptureService : Service() {
                 isStreaming = false,
                 clientConnected = false,
                 clientAddress = null,
+                aoaConnected = false,
+                aoaLabel = null,
                 width = 0,
                 height = 0,
             )

@@ -1,9 +1,13 @@
 package dev.ethereal.lapdock
 
 import android.Manifest
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -50,11 +54,31 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        private const val ACTION_USB_PERMISSION = "dev.ethereal.lapdock.action.USB_PERMISSION"
+    }
+
     private val background = Color(0xFF12171C)
     private val card = Color(0xFF1B232B)
     private val accent = Color(0xFF3FB8C9)
 
     private lateinit var projectionManager: MediaProjectionManager
+    private lateinit var usbManager: UsbManager
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, recvIntent: Intent?) {
+            if (recvIntent?.action != ACTION_USB_PERMISSION) return
+            val granted = recvIntent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            refreshNetworkState()
+            if (granted) {
+                if (StreamStateHolder.state.value.isStreaming) {
+                    refreshAoaOnService()
+                } else {
+                    launchProjectionPrompt()
+                }
+            }
+        }
+    }
 
     private var maxLongSide by mutableStateOf(1920)
     private var fps by mutableStateOf(60)
@@ -80,6 +104,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         projectionManager =
             getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+
+        val permFilter = IntentFilter(ACTION_USB_PERMISSION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbPermissionReceiver, permFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usbPermissionReceiver, permFilter)
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -92,6 +124,7 @@ class MainActivity : ComponentActivity() {
         }
 
         refreshNetworkState()
+        handleAccessoryIntent(intent)
 
         setContent {
             MaterialTheme {
@@ -115,7 +148,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        refreshNetworkState()
+        handleAccessoryIntent(intent)
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(usbPermissionReceiver)
+        } catch (_: Exception) {
+            // Ignore.
+        }
+        super.onDestroy()
+    }
+
+    private fun handleAccessoryIntent(incoming: Intent?) {
+        if (incoming?.action != UsbManager.ACTION_USB_ACCESSORY_ATTACHED) return
+        if (StreamStateHolder.state.value.isStreaming) {
+            refreshAoaOnService()
+        } else {
+            beginCapture()
+        }
+    }
+
     private fun beginCapture() {
+        val accessory = findLapdockAccessory(usbManager)
+        if (accessory != null && !usbManager.hasPermission(accessory)) {
+            val permIntent = Intent(ACTION_USB_PERMISSION).setPackage(packageName)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pending = PendingIntent.getBroadcast(this, 0, permIntent, flags)
+            usbManager.requestPermission(accessory, pending)
+            return
+        }
+        launchProjectionPrompt()
+    }
+
+    private fun launchProjectionPrompt() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             projectionManager.createScreenCaptureIntent(
                 MediaProjectionConfig.createConfigForDefaultDisplay(),
@@ -124,6 +198,13 @@ class MainActivity : ComponentActivity() {
             projectionManager.createScreenCaptureIntent()
         }
         captureLauncher.launch(intent)
+    }
+
+    private fun refreshAoaOnService() {
+        val intent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_REFRESH_AOA
+        }
+        startService(intent)
     }
 
     private fun startCaptureService(resultCode: Int, data: Intent) {
@@ -145,8 +226,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshNetworkState() {
+        val accessory = findLapdockAccessory(usbManager)
         StreamStateHolder.update {
             it.copy(
+                aoaDetected = accessory != null,
                 localAddresses = listLocalIpv4Addresses(),
                 usbTethering = detectUsbTethering(),
             )
@@ -202,12 +285,22 @@ private fun MainScreen(
 
         StatusCard(state, card, accent)
 
-        UsbTetheringCard(
-            status = state.usbTethering,
+        UsbAoaCard(
+            detected = state.aoaDetected,
+            connected = state.aoaConnected,
+            label = state.aoaLabel,
             card = card,
             accent = accent,
-            onOpenSettings = { openTetheringSettings(context) },
         )
+
+        if (!state.aoaDetected && !state.aoaConnected) {
+            UsbTetheringCard(
+                status = state.usbTethering,
+                card = card,
+                accent = accent,
+                onOpenSettings = { openTetheringSettings(context) },
+            )
+        }
 
         Button(
             onClick = { if (state.isStreaming) onStop() else onStart() },
@@ -384,6 +477,54 @@ private fun OptionButton(
         ),
     ) {
         Text(label)
+    }
+}
+
+@Composable
+private fun UsbAoaCard(
+    detected: Boolean,
+    connected: Boolean,
+    label: String?,
+    card: Color,
+    accent: Color,
+) {
+    val statusText = when {
+        connected -> "USB AOA 直結: 配信中 (テザリング不要)"
+        detected -> "USB AOA 直結: 検出済み (配信開始で接続)"
+        else -> "USB AOA 直結: 未接続"
+    }
+    val statusColor = when {
+        connected -> accent
+        detected -> Color(0xFF7AD4A6)
+        else -> Color(0xFF8A97A3)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(card, RoundedCornerShape(12.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = statusText,
+            color = statusColor,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        if (label != null) {
+            Text(
+                text = label,
+                color = Color(0xFF8A97A3),
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        } else if (detected) {
+            Text(
+                text = "USBケーブル 1 本で映像と入力を直接転送できます",
+                color = Color(0xFF8A97A3),
+                fontSize = 13.sp,
+            )
+        }
     }
 }
 
