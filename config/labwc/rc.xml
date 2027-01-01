@@ -16,6 +16,9 @@
     <keybind key="W-Down">
       <action name="Execute" command="/opt/linux-lapdock/lapdock-snap-key.sh DOWN"/>
     </keybind>
+    <keybind key="W-Tab">
+      <action name="Execute" command="/opt/linux-lapdock/lapdock-snap-key.sh RECENTS"/>
+    </keybind>
   </keyboard>
   <libinput>
     <device category="touchpad">

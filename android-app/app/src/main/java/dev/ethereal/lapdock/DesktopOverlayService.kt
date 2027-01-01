@@ -54,6 +54,7 @@ class DesktopOverlayService : Service() {
         const val ACTION_TOGGLE_START_MENU = "dev.ethereal.lapdock.ACTION_TOGGLE_START_MENU"
         const val ACTION_CYCLE_TASK = "dev.ethereal.lapdock.ACTION_CYCLE_TASK"
         const val ACTION_SNAP_FOCUSED_TASK = "dev.ethereal.lapdock.ACTION_SNAP_FOCUSED_TASK"
+        const val ACTION_TOGGLE_RECENTS = "dev.ethereal.lapdock.ACTION_TOGGLE_RECENTS"
     }
 
     private data class LauncherApp(
@@ -80,6 +81,7 @@ class DesktopOverlayService : Service() {
     private var statusDot: View? = null
 
     private var startMenuView: View? = null
+    private var recentsPanelView: View? = null
     private var taskSwitcherHudView: View? = null
     private var titleBarManager: TitleBarOverlayManager? = null
     private var lastState: DesktopState? = null
@@ -91,7 +93,7 @@ class DesktopOverlayService : Service() {
 
     private val hideHudRunnable = Runnable { removeTaskSwitcherHud() }
     private val autoHideCollapseRunnable = Runnable {
-        if (DesktopPrefs.taskbarAutoHide(this) && startMenuView == null) {
+        if (DesktopPrefs.taskbarAutoHide(this) && startMenuView == null && recentsPanelView == null) {
             taskbarRoot?.visibility = View.GONE
         }
     }
@@ -108,6 +110,7 @@ class DesktopOverlayService : Service() {
                     val action = intent.getStringExtra("action") ?: return
                     mainHandler.post { snapFocusedTask(action) }
                 }
+                ACTION_TOGGLE_RECENTS -> mainHandler.post { toggleRecentsPanel() }
             }
         }
     }
@@ -156,6 +159,7 @@ class DesktopOverlayService : Service() {
                 addAction(ACTION_TOGGLE_START_MENU)
                 addAction(ACTION_CYCLE_TASK)
                 addAction(ACTION_SNAP_FOCUSED_TASK)
+                addAction(ACTION_TOGGLE_RECENTS)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -190,6 +194,7 @@ class DesktopOverlayService : Service() {
         titleBarManager?.clear()
         titleBarManager = null
         removeTaskSwitcherHud()
+        removeRecentsPanel()
         removeStartMenu()
         removeAutoHideTrigger()
         removeTaskbar()
@@ -248,6 +253,7 @@ class DesktopOverlayService : Service() {
         val ctx = displayCtx ?: return
         val wm = displayWm ?: return
         mainHandler.removeCallbacks(autoHideCollapseRunnable)
+        removeRecentsPanel()
         removeStartMenu()
         removeAutoHideTrigger()
         removeTaskbar()
@@ -309,6 +315,20 @@ class DesktopOverlayService : Service() {
             }
         }
         root.addView(startBtn)
+
+        val recentsBtn = TextView(ctx).apply {
+            text = "❐"
+            textSize = 18f
+            setTextColor(Color.parseColor("#CBD5DF"))
+            gravity = Gravity.CENTER
+            val sz = dpToPx(38)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                if (isHorizontal) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
+            }
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(8))
+            setOnClickListener { toggleRecentsPanel() }
+        }
+        root.addView(recentsBtn)
 
         val appsLinear = LinearLayout(ctx).apply {
             orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
@@ -694,6 +714,7 @@ class DesktopOverlayService : Service() {
     }
 
     private fun toggleStartMenu() {
+        removeRecentsPanel()
         if (startMenuView != null) {
             removeStartMenu()
             scheduleAutoHideCollapse()
@@ -971,6 +992,234 @@ class DesktopOverlayService : Service() {
         val v = taskSwitcherHudView ?: return
         runCatching { displayWm?.removeView(v) }
         taskSwitcherHudView = null
+    }
+
+    private fun toggleRecentsPanel() {
+        removeStartMenu()
+        if (recentsPanelView != null) {
+            removeRecentsPanel()
+            scheduleAutoHideCollapse()
+            return
+        }
+        if (DesktopPrefs.taskbarAutoHide(this)) {
+            mainHandler.removeCallbacks(autoHideCollapseRunnable)
+            taskbarRoot?.visibility = View.VISIBLE
+        }
+        val ctx = displayCtx ?: return
+        val wm = displayWm ?: return
+        val state = lastState
+        val activeHomePkg = DesktopPrefs.resolveActiveHomePackage(this)
+        val allTasks = state?.tasks.orEmpty()
+        val homeIdx = allTasks.indexOfFirst { !activeHomePkg.isNullOrEmpty() && it.packageName == activeHomePkg }
+
+        data class RecentEntry(val task: DesktopTask, val minimized: Boolean)
+        val recents = allTasks.mapIndexedNotNull { idx, t ->
+            if (t.packageName.isEmpty() || t.packageName == packageName || t.packageName == activeHomePkg) {
+                null
+            } else {
+                RecentEntry(t, minimized = homeIdx in 0 until idx)
+            }
+        }
+
+        val panel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillDrawable(Color.argb(246, 20, 26, 33), dpToPx(14))
+            setPadding(dpToPx(14), dpToPx(12), dpToPx(14), dpToPx(12))
+        }
+
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dpToPx(10) }
+        }
+        val title = TextView(ctx).apply {
+            text = "アプリ履歴 (${recents.size})"
+            textSize = 15f
+            setTextColor(Color.parseColor("#3FB8C9"))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        header.addView(title)
+
+        if (recents.isNotEmpty()) {
+            val clearAllBtn = TextView(ctx).apply {
+                text = "すべて閉じる"
+                textSize = 12f
+                setTextColor(Color.parseColor("#F08080"))
+                setPadding(dpToPx(10), dpToPx(4), dpToPx(10), dpToPx(4))
+                background = pillDrawable(Color.parseColor("#2A2226"), dpToPx(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { rightMargin = dpToPx(8) }
+                setOnClickListener {
+                    removeRecentsPanel()
+                    val ids = recents.map { it.task.taskId }
+                    ioExecutor.execute {
+                        ids.forEach { client.closeTask(it) }
+                    }
+                }
+            }
+            header.addView(clearAllBtn)
+        }
+
+        val closePanelBtn = TextView(ctx).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(Color.parseColor("#CBD5DF"))
+            gravity = Gravity.CENTER
+            val sz = dpToPx(28)
+            layoutParams = LinearLayout.LayoutParams(sz, sz)
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(6))
+            setOnClickListener { removeRecentsPanel() }
+        }
+        header.addView(closePanelBtn)
+        panel.addView(header)
+
+        val listContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(ctx).apply {
+            addView(listContainer)
+        }
+        panel.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpToPx(360)),
+        )
+
+        if (recents.isEmpty()) {
+            val emptyView = TextView(ctx).apply {
+                text = "起動中のアプリはありません"
+                textSize = 13f
+                setTextColor(Color.parseColor("#8A97A3"))
+                gravity = Gravity.CENTER
+                setPadding(dpToPx(12), dpToPx(40), dpToPx(12), dpToPx(40))
+            }
+            listContainer.addView(emptyView)
+        } else {
+            recents.forEach { entry ->
+                val t = entry.task
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dpToPx(10), dpToPx(8), dpToPx(8), dpToPx(8))
+                    background = pillDrawable(
+                        if (t.focused) Color.parseColor("#284352") else Color.parseColor("#1D252E"),
+                        dpToPx(8),
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dpToPx(6) }
+                    setOnClickListener {
+                        removeRecentsPanel()
+                        ioExecutor.execute { client.focusTask(t.taskId) }
+                    }
+                }
+                val icon = ImageView(ctx).apply {
+                    val sz = dpToPx(28)
+                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply { rightMargin = dpToPx(10) }
+                    runCatching { setImageDrawable(packageManager.getApplicationIcon(t.packageName)) }
+                }
+                val appLabel = runCatching {
+                    val info = packageManager.getApplicationInfo(t.packageName, 0)
+                    packageManager.getApplicationLabel(info).toString()
+                }.getOrDefault(t.packageName.substringAfterLast('.'))
+                val statusText = when {
+                    t.focused -> "前面"
+                    entry.minimized -> "最小化"
+                    else -> "表示中"
+                }
+                val textCol = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val nameTv = TextView(ctx).apply {
+                    text = appLabel
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                }
+                val subTv = TextView(ctx).apply {
+                    text = "$statusText  •  ${t.packageName}"
+                    textSize = 11f
+                    setTextColor(if (entry.minimized) Color.parseColor("#D9A84E") else Color.parseColor("#8A97A3"))
+                    maxLines = 1
+                }
+                textCol.addView(nameTv)
+                textCol.addView(subTv)
+
+                val closeTaskBtn = TextView(ctx).apply {
+                    text = "✕"
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#F08080"))
+                    gravity = Gravity.CENTER
+                    val sz = dpToPx(30)
+                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply { leftMargin = dpToPx(6) }
+                    background = pillDrawable(Color.parseColor("#2A2226"), dpToPx(6))
+                    setOnClickListener {
+                        listContainer.removeView(row)
+                        ioExecutor.execute { client.closeTask(t.taskId) }
+                    }
+                }
+                row.addView(icon)
+                row.addView(textCol)
+                row.addView(closeTaskBtn)
+                listContainer.addView(row)
+            }
+        }
+
+        val pos = DesktopPrefs.taskbarPosition(this)
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
+        val params = WindowManager.LayoutParams(
+            dpToPx(380),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            when (pos) {
+                TaskbarPosition.BOTTOM -> {
+                    gravity = Gravity.BOTTOM or Gravity.START
+                    x = dpToPx(56)
+                    y = barPx + dpToPx(6)
+                }
+                TaskbarPosition.TOP -> {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = dpToPx(56)
+                    y = barPx + dpToPx(6)
+                }
+                TaskbarPosition.LEFT -> {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = barPx + dpToPx(6)
+                    y = dpToPx(52)
+                }
+            }
+        }
+
+        panel.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE) {
+                removeRecentsPanel()
+                true
+            } else {
+                false
+            }
+        }
+
+        runCatching {
+            wm.addView(panel, params)
+            recentsPanelView = panel
+        }
+    }
+
+    private fun removeRecentsPanel() {
+        val v = recentsPanelView ?: return
+        runCatching { displayWm?.removeView(v) }
+        recentsPanelView = null
     }
 
     private fun removeStartMenu() {

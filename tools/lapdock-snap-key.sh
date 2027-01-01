@@ -2,17 +2,24 @@
 set -euo pipefail
 
 ACTION="${1:-}"
-case "${ACTION}" in
-  LEFT|RIGHT|UP|DOWN) ;;
-  *) exit 0 ;;
-esac
-
 ADB_BIN="/usr/local/opt/scrcpy/adb"
 if [[ ! -x "${ADB_BIN}" ]]; then
   ADB_BIN="adb"
 fi
 
-"${ADB_BIN}" shell am broadcast \
-  -a dev.ethereal.lapdock.ACTION_SNAP_FOCUSED_TASK \
-  -p dev.ethereal.lapdock \
-  --es action "${ACTION}" >/dev/null 2>&1 || true
+case "${ACTION}" in
+  LEFT|RIGHT|UP|DOWN)
+    "${ADB_BIN}" shell am broadcast \
+      -a dev.ethereal.lapdock.ACTION_SNAP_FOCUSED_TASK \
+      -p dev.ethereal.lapdock \
+      --es action "${ACTION}" >/dev/null 2>&1 || true
+    ;;
+  RECENTS)
+    "${ADB_BIN}" shell am broadcast \
+      -a dev.ethereal.lapdock.ACTION_TOGGLE_RECENTS \
+      -p dev.ethereal.lapdock >/dev/null 2>&1 || true
+    ;;
+  *)
+    exit 0
+    ;;
+esac
