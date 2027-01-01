@@ -698,27 +698,37 @@ class TitleBarOverlayManager(
             root.addView(btn)
         }
 
+        fun addSnapBtn(button: TitleBarButton, iconColor: Int, onClick: () -> Unit) {
+            val btn = ImageView(displayContext).apply {
+                setImageDrawable(TitleBarSnapIconDrawable(button, iconColor, density))
+                scaleType = ImageView.ScaleType.FIT_XY
+                layoutParams = LinearLayout.LayoutParams(dp(button.defaultWidthDp), ViewGroup.LayoutParams.MATCH_PARENT)
+                setOnClickListener { onClick() }
+            }
+            root.addView(btn)
+        }
+
         val btnColor = Color.parseColor("#CBD5DF")
         val quarterBtnColor = Color.parseColor("#9FB8CC")
         val closeBtnColor = Color.parseColor("#F08080")
         for (button in DesktopPrefs.titleBarButtons(serviceContext)) {
             when (button) {
-                TitleBarButton.SNAP_LEFT -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                TitleBarButton.SNAP_LEFT -> addSnapBtn(button, btnColor) {
                     performSnap(task.taskId, entry, "LEFT")
                 }
-                TitleBarButton.SNAP_RIGHT -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                TitleBarButton.SNAP_RIGHT -> addSnapBtn(button, btnColor) {
                     performSnap(task.taskId, entry, "RIGHT")
                 }
-                TitleBarButton.SNAP_TOP_LEFT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                TitleBarButton.SNAP_TOP_LEFT -> addSnapBtn(button, quarterBtnColor) {
                     performSnap(task.taskId, entry, "TOP_LEFT")
                 }
-                TitleBarButton.SNAP_BOTTOM_LEFT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                TitleBarButton.SNAP_BOTTOM_LEFT -> addSnapBtn(button, quarterBtnColor) {
                     performSnap(task.taskId, entry, "BOTTOM_LEFT")
                 }
-                TitleBarButton.SNAP_TOP_RIGHT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                TitleBarButton.SNAP_TOP_RIGHT -> addSnapBtn(button, quarterBtnColor) {
                     performSnap(task.taskId, entry, "TOP_RIGHT")
                 }
-                TitleBarButton.SNAP_BOTTOM_RIGHT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                TitleBarButton.SNAP_BOTTOM_RIGHT -> addSnapBtn(button, quarterBtnColor) {
                     performSnap(task.taskId, entry, "BOTTOM_RIGHT")
                 }
                 TitleBarButton.MINIMIZE -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
