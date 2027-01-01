@@ -1,7 +1,5 @@
 package dev.ethereal.lapdock
 
-import android.content.Context
-import android.content.Intent
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -32,10 +30,6 @@ class LapdockWindowMgrClient(
     private val baseUrl: String = "http://127.0.0.1:27190",
     private val hostBaseUrl: String = "http://127.0.0.1:27191",
 ) {
-    companion object {
-        const val ACTION_ETH_WINDOW_SNAP = "jp.kirin.ethereal.window.ACTION_SNAP_TASK"
-    }
-
     fun fetchState(displayId: Int = -1): DesktopState? = runCatching {
         val path = if (displayId > 0) "/state?displayId=$displayId" else "/state"
         val body = request("GET", path, null) ?: return null
@@ -148,21 +142,6 @@ class LapdockWindowMgrClient(
         val body = request("POST", "/task/launch", payload) ?: return false
         JSONObject(body).optBoolean("ok", false)
     }.getOrDefault(false)
-
-    fun requestSnapViaEtherealWindow(
-        context: Context,
-        displayId: Int,
-        taskId: Int,
-        action: String,
-    ) {
-        val intent = Intent(ACTION_ETH_WINDOW_SNAP).apply {
-            setPackage("jp.kirin.ethereal.window")
-            putExtra("display_id", displayId)
-            putExtra("task_id", taskId)
-            putExtra("action", action)
-        }
-        context.sendBroadcast(intent)
-    }
 
     private fun postTaskId(path: String, taskId: Int): Boolean = runCatching {
         val payload = JSONObject().put("taskId", taskId).toString()

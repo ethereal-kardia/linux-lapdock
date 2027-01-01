@@ -19,6 +19,23 @@ case "${ACTION}" in
       -a dev.ethereal.lapdock.ACTION_TOGGLE_RECENTS \
       -p dev.ethereal.lapdock >/dev/null 2>&1 || true
     ;;
+  START_MENU)
+    "${ADB_BIN}" shell am broadcast \
+      -a dev.ethereal.lapdock.ACTION_TOGGLE_START_MENU \
+      -p dev.ethereal.lapdock >/dev/null 2>&1 || true
+    ;;
+  CYCLE_NEXT)
+    "${ADB_BIN}" shell am broadcast \
+      -a dev.ethereal.lapdock.ACTION_CYCLE_TASK \
+      -p dev.ethereal.lapdock \
+      --ez reverse false >/dev/null 2>&1 || true
+    ;;
+  CYCLE_PREV)
+    "${ADB_BIN}" shell am broadcast \
+      -a dev.ethereal.lapdock.ACTION_CYCLE_TASK \
+      -p dev.ethereal.lapdock \
+      --ez reverse true >/dev/null 2>&1 || true
+    ;;
   *)
     exit 0
     ;;

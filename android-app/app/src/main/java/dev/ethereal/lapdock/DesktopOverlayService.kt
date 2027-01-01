@@ -1068,14 +1068,12 @@ class DesktopOverlayService : Service() {
             if (pos != TaskbarPosition.TOP) menu.add(0, 2, 8, "配置: 上 (横) に移動")
             if (pos != TaskbarPosition.LEFT) menu.add(0, 3, 9, "配置: 左 (縦) に移動")
             menu.add(0, 4, 10, "デスクトップ設定を開く")
-            menu.add(0, 5, 11, "EtherealWindow (スナップ設定) を開く")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
                     2 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.TOP)
                     3 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.LEFT)
                     4 -> openDesktopSettingsOnLapdock()
-                    5 -> openPackageOnLapdock("jp.kirin.ethereal.window")
                     6 -> DesktopPrefs.setTaskbarToolbarEnabled(this@DesktopOverlayService, !toolbarEnabled)
                     7 -> DesktopPrefs.setTaskbarShowToolbarLabels(this@DesktopOverlayService, !showToolbarLabels)
                     8 -> DesktopPrefs.setTaskbarShowTaskLabels(this@DesktopOverlayService, !showTaskLabels)

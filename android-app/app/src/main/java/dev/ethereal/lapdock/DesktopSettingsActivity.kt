@@ -1,9 +1,7 @@
 package dev.ethereal.lapdock
 
-import android.app.ActivityOptions
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -56,7 +54,6 @@ class DesktopSettingsActivity : ComponentActivity() {
                         launchDisplayId = launchDisplayId,
                         card = card,
                         accent = accent,
-                        onOpenEtherealWindow = { openEtherealWindowSettings(launchDisplayId) },
                         onOpenOverlayPermission = { openOverlayPermission() },
                         onRestartOverlay = { restartDesktopOverlay(launchDisplayId) },
                         onClose = { finish() },
@@ -64,18 +61,6 @@ class DesktopSettingsActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    private fun openEtherealWindowSettings(displayId: Int) {
-        val launchIntent = packageManager.getLaunchIntentForPackage("jp.kirin.ethereal.window")
-            ?: return
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && displayId > 0) {
-            ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
-        } else {
-            null
-        }
-        runCatching { startActivity(launchIntent, opts) }
     }
 
     private fun openOverlayPermission() {
@@ -100,7 +85,6 @@ private fun DesktopSettingsScreen(
     launchDisplayId: Int,
     card: Color,
     accent: Color,
-    onOpenEtherealWindow: () -> Unit,
     onOpenOverlayPermission: () -> Unit,
     onRestartOverlay: () -> Unit,
     onClose: () -> Unit,
@@ -420,7 +404,7 @@ private fun DesktopSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("スナップ・オーバーレイ連携", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("オーバーレイ・デスクトップ管理", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = "オーバーレイ権限: ${if (overlayAllowed) "許可済み" else "未許可"} / 表示ディスプレイ: $launchDisplayId",
                 color = Color(0xFF8A97A3),
@@ -434,13 +418,6 @@ private fun DesktopSettingsScreen(
                 ) {
                     Text("オーバーレイ権限を許可する")
                 }
-            }
-            Button(
-                onClick = onOpenEtherealWindow,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(containerColor = accent),
-            ) {
-                Text("EtherealWindow (スナップ設定) を開く")
             }
             OutlinedButton(
                 onClick = onRestartOverlay,
