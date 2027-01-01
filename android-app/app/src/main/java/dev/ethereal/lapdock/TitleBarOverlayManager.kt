@@ -3,6 +3,7 @@ package dev.ethereal.lapdock
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.TextUtils
@@ -11,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.ExecutorService
@@ -332,6 +334,25 @@ class TitleBarOverlayManager(
             setPadding(dp(8), 0, dp(4), 0)
         }
 
+        val dragArea = LinearLayout(displayContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        val appIcon = resolveAppIcon(task.packageName)
+        if (appIcon != null) {
+            val iconSize = dp(16)
+            val iconView = ImageView(displayContext).apply {
+                setImageDrawable(appIcon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                    marginEnd = dp(6)
+                }
+            }
+            dragArea.addView(iconView)
+        }
+
         val labelText = resolveAppLabel(task.packageName)
         val titleView = TextView(displayContext).apply {
             text = labelText
@@ -341,7 +362,8 @@ class TitleBarOverlayManager(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(titleView)
+        dragArea.addView(titleView)
+        root.addView(dragArea)
 
         val entry = BarEntry(
             view = root,
@@ -358,7 +380,7 @@ class TitleBarOverlayManager(
         var startBarRect = rect
         var startTaskBounds = task.bounds
 
-        titleView.setOnTouchListener { _, event ->
+        dragArea.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
@@ -531,4 +553,8 @@ class TitleBarOverlayManager(
         val info = pm.getApplicationInfo(pkg, 0)
         pm.getApplicationLabel(info).toString()
     }.getOrDefault(pkg.substringAfterLast('.'))
+
+    private fun resolveAppIcon(pkg: String): Drawable? = runCatching {
+        serviceContext.packageManager.getApplicationIcon(pkg)
+    }.getOrNull()
 }
