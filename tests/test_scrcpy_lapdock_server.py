@@ -98,6 +98,7 @@ def test_build_labwc_command() -> None:
     assert "--display-ime-policy=local" in startup
     assert "--mouse=uhid" in startup
     assert "--keyboard=uhid" in startup
+    assert "--shortcut-mod=rsuper" in startup
     assert "--no-vd-system-decorations" in startup
     assert "/usr/bin/labwc -e" in startup
 

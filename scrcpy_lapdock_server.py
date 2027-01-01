@@ -201,6 +201,7 @@ def build_labwc_command(
         f"--max-fps={max_fps}",
         "--mouse=uhid",
         "--keyboard=uhid",
+        "--shortcut-mod=rsuper",
     ]
     if not keep_vd_system_decorations:
         scrcpy_args.append("--no-vd-system-decorations")
