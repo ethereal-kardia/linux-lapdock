@@ -247,4 +247,70 @@ class TitleBarLayoutTest {
         assertTrue(moved.top > 400)
         assertTrue(moved.height < workArea.height - 48)
     }
+
+    @Test
+    fun computeSnapBounds_quarterSnapsTileCleanlyWithoutTitleBarOverlap() {
+        val workArea = WorkAreaRect(0, 78, 3840, 2400)
+        val midY = 78 + (2400 - 78) / 2 // 1239
+        assertEquals(
+            WorkAreaRect(0, 126, 1920, midY),
+            TitleBarDragPlanner.computeSnapBounds("TOP_LEFT", workArea, 48),
+        )
+        assertEquals(
+            WorkAreaRect(0, midY + 48, 1920, 2400),
+            TitleBarDragPlanner.computeSnapBounds("BOTTOM_LEFT", workArea, 48),
+        )
+        assertEquals(
+            WorkAreaRect(1920, 126, 3840, midY),
+            TitleBarDragPlanner.computeSnapBounds("TOP_RIGHT", workArea, 48),
+        )
+        assertEquals(
+            WorkAreaRect(1920, midY + 48, 3840, 2400),
+            TitleBarDragPlanner.computeSnapBounds("BOTTOM_RIGHT", workArea, 48),
+        )
+    }
+
+    @Test
+    fun dragDrop_fourCorners_snapsToQuarters() {
+        val workArea = WorkAreaRect(0, 0, 3840, 2400)
+        val start = WorkAreaRect(500, 300, 1700, 1500)
+        assertEquals(
+            DragDropOutcome.Snap("TOP_LEFT"),
+            TitleBarDragPlanner.planDrop(20, 100, start, -480, -200, workArea, 48),
+        )
+        assertEquals(
+            DragDropOutcome.Snap("BOTTOM_LEFT"),
+            TitleBarDragPlanner.planDrop(20, 2200, start, -480, 1900, workArea, 48),
+        )
+        assertEquals(
+            DragDropOutcome.Snap("TOP_RIGHT"),
+            TitleBarDragPlanner.planDrop(3820, 100, start, 2120, -200, workArea, 48),
+        )
+        assertEquals(
+            DragDropOutcome.Snap("BOTTOM_RIGHT"),
+            TitleBarDragPlanner.planDrop(3820, 2200, start, 2120, 1900, workArea, 48),
+        )
+    }
+
+    @Test
+    fun keyboardAndButtonSnap_supportsQuarterTransitions() {
+        assertEquals("TOP_LEFT", TitleBarDragPlanner.resolveKeyboardSnapAction("LEFT", "UP"))
+        assertEquals("BOTTOM_LEFT", TitleBarDragPlanner.resolveKeyboardSnapAction("LEFT", "DOWN"))
+        assertEquals("TOP_RIGHT", TitleBarDragPlanner.resolveKeyboardSnapAction("RIGHT", "UP"))
+        assertEquals("BOTTOM_RIGHT", TitleBarDragPlanner.resolveKeyboardSnapAction("RIGHT", "DOWN"))
+        assertEquals("TOP_RIGHT", TitleBarDragPlanner.resolveKeyboardSnapAction("TOP_LEFT", "RIGHT"))
+        assertEquals("LEFT", TitleBarDragPlanner.resolveKeyboardSnapAction("TOP_LEFT", "DOWN"))
+        assertEquals("LEFT", TitleBarDragPlanner.resolveKeyboardSnapAction("BOTTOM_LEFT", "UP"))
+        assertEquals("MINIMIZE", TitleBarDragPlanner.resolveKeyboardSnapAction("BOTTOM_LEFT", "DOWN"))
+
+        assertEquals("LEFT", TitleBarDragPlanner.nextButtonSnapAction(null, "LEFT"))
+        assertEquals("TOP_LEFT", TitleBarDragPlanner.nextButtonSnapAction("LEFT", "LEFT"))
+        assertEquals("BOTTOM_LEFT", TitleBarDragPlanner.nextButtonSnapAction("TOP_LEFT", "LEFT"))
+        assertEquals("LEFT", TitleBarDragPlanner.nextButtonSnapAction("BOTTOM_LEFT", "LEFT"))
+
+        assertEquals("RIGHT", TitleBarDragPlanner.nextButtonSnapAction(null, "RIGHT"))
+        assertEquals("TOP_RIGHT", TitleBarDragPlanner.nextButtonSnapAction("RIGHT", "RIGHT"))
+        assertEquals("BOTTOM_RIGHT", TitleBarDragPlanner.nextButtonSnapAction("TOP_RIGHT", "RIGHT"))
+        assertEquals("RIGHT", TitleBarDragPlanner.nextButtonSnapAction("BOTTOM_RIGHT", "RIGHT"))
+    }
 }

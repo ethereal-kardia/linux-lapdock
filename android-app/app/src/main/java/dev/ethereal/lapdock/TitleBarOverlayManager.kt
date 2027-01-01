@@ -70,11 +70,20 @@ object TitleBarDragPlanner {
         edgeThresholdPx: Int = 48,
         restoreBounds: WorkAreaRect? = null,
     ): DragDropOutcome {
+        val cornerZone = (workArea.height / 4).coerceAtLeast(160)
         if (dropX <= workArea.left + edgeThresholdPx) {
-            return DragDropOutcome.Snap("LEFT")
+            return when {
+                dropY <= workArea.top + cornerZone -> DragDropOutcome.Snap("TOP_LEFT")
+                dropY >= workArea.bottom - cornerZone -> DragDropOutcome.Snap("BOTTOM_LEFT")
+                else -> DragDropOutcome.Snap("LEFT")
+            }
         }
         if (dropX >= workArea.right - edgeThresholdPx) {
-            return DragDropOutcome.Snap("RIGHT")
+            return when {
+                dropY <= workArea.top + cornerZone -> DragDropOutcome.Snap("TOP_RIGHT")
+                dropY >= workArea.bottom - cornerZone -> DragDropOutcome.Snap("BOTTOM_RIGHT")
+                else -> DragDropOutcome.Snap("RIGHT")
+            }
         }
         if (dropY <= workArea.top + (edgeThresholdPx / 2).coerceAtLeast(16)) {
             return DragDropOutcome.Snap("MAXIMIZE")
@@ -120,15 +129,98 @@ object TitleBarDragPlanner {
         workArea: WorkAreaRect,
         titleBarHeightPx: Int,
     ): WorkAreaRect? {
-        val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
+        val tb = titleBarHeightPx.coerceAtLeast(0)
+        val safeTop = (workArea.top + tb).coerceAtMost(workArea.bottom - 1)
         val midX = workArea.left + workArea.width / 2
+        val midY = workArea.top + workArea.height / 2
+        val bottomSafeTop = (midY + tb).coerceAtMost(workArea.bottom - 1)
+        val leftRightEdge = midX.coerceAtLeast(workArea.left + 1)
+        val rightLeftEdge = midX.coerceAtMost(workArea.right - 1)
+        val topBottomEdge = midY.coerceAtLeast(safeTop + 1)
         return when (action) {
             "MAXIMIZE" -> WorkAreaRect(workArea.left, safeTop, workArea.right, workArea.bottom)
-            "LEFT" -> WorkAreaRect(workArea.left, safeTop, midX.coerceAtLeast(workArea.left + 1), workArea.bottom)
-            "RIGHT" -> WorkAreaRect(midX.coerceAtMost(workArea.right - 1), safeTop, workArea.right, workArea.bottom)
+            "LEFT" -> WorkAreaRect(workArea.left, safeTop, leftRightEdge, workArea.bottom)
+            "RIGHT" -> WorkAreaRect(rightLeftEdge, safeTop, workArea.right, workArea.bottom)
+            "TOP_LEFT" -> WorkAreaRect(workArea.left, safeTop, leftRightEdge, topBottomEdge)
+            "BOTTOM_LEFT" -> WorkAreaRect(workArea.left, bottomSafeTop, leftRightEdge, workArea.bottom)
+            "TOP_RIGHT" -> WorkAreaRect(rightLeftEdge, safeTop, workArea.right, topBottomEdge)
+            "BOTTOM_RIGHT" -> WorkAreaRect(rightLeftEdge, bottomSafeTop, workArea.right, workArea.bottom)
             else -> null
         }
     }
+
+    fun detectSnapState(
+        bounds: WorkAreaRect,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+        tolerancePx: Int = 48,
+    ): String? {
+        val candidates = listOf(
+            "MAXIMIZE",
+            "LEFT",
+            "RIGHT",
+            "TOP_LEFT",
+            "BOTTOM_LEFT",
+            "TOP_RIGHT",
+            "BOTTOM_RIGHT",
+        )
+        for (state in candidates) {
+            val target = computeSnapBounds(state, workArea, titleBarHeightPx) ?: continue
+            if (abs(bounds.left - target.left) <= tolerancePx &&
+                abs(bounds.top - target.top) <= tolerancePx &&
+                abs(bounds.right - target.right) <= tolerancePx &&
+                abs(bounds.bottom - target.bottom) <= tolerancePx
+            ) {
+                return state
+            }
+        }
+        return null
+    }
+
+    fun resolveKeyboardSnapAction(currentState: String?, keyAction: String): String? =
+        when (keyAction.uppercase()) {
+            "LEFT" -> when (currentState) {
+                "TOP_RIGHT" -> "TOP_LEFT"
+                "BOTTOM_RIGHT" -> "BOTTOM_LEFT"
+                else -> "LEFT"
+            }
+            "RIGHT" -> when (currentState) {
+                "TOP_LEFT" -> "TOP_RIGHT"
+                "BOTTOM_LEFT" -> "BOTTOM_RIGHT"
+                else -> "RIGHT"
+            }
+            "UP", "MAXIMIZE" -> when (currentState) {
+                "LEFT" -> "TOP_LEFT"
+                "RIGHT" -> "TOP_RIGHT"
+                "BOTTOM_LEFT" -> "LEFT"
+                "BOTTOM_RIGHT" -> "RIGHT"
+                else -> "MAXIMIZE"
+            }
+            "DOWN" -> when (currentState) {
+                "MAXIMIZE" -> "RESTORE"
+                "LEFT" -> "BOTTOM_LEFT"
+                "RIGHT" -> "BOTTOM_RIGHT"
+                "TOP_LEFT" -> "LEFT"
+                "TOP_RIGHT" -> "RIGHT"
+                else -> "MINIMIZE"
+            }
+            else -> null
+        }
+
+    fun nextButtonSnapAction(currentState: String?, side: String): String =
+        when (side.uppercase()) {
+            "LEFT" -> when (currentState) {
+                "LEFT" -> "TOP_LEFT"
+                "TOP_LEFT" -> "BOTTOM_LEFT"
+                else -> "LEFT"
+            }
+            "RIGHT" -> when (currentState) {
+                "RIGHT" -> "TOP_RIGHT"
+                "TOP_RIGHT" -> "BOTTOM_RIGHT"
+                else -> "RIGHT"
+            }
+            else -> side.uppercase()
+        }
 
     fun computeDefaultRestoreBounds(
         workArea: WorkAreaRect,
@@ -246,41 +338,30 @@ class TitleBarOverlayManager(
         action: String,
         homePackage: String?,
     ) {
-        val isMax = TitleBarDragPlanner.isMaximized(task.bounds, workArea, titleBarHeightPx)
-        val isSnapped = isMax || TitleBarDragPlanner.isFullHeightSnapped(task.bounds, workArea, titleBarHeightPx)
-        when (action.uppercase()) {
-            "LEFT", "RIGHT" -> {
-                if (!isSnapped) {
-                    savedRestoreBounds[task.taskId] = task.bounds
+        val currentState = TitleBarDragPlanner.detectSnapState(task.bounds, workArea, titleBarHeightPx)
+        val resolved = TitleBarDragPlanner.resolveKeyboardSnapAction(currentState, action) ?: return
+        when (resolved) {
+            "MINIMIZE" -> {
+                ioExecutor.execute {
+                    client.minimizeTask(task.taskId, homePackage)
                 }
-                val target = TitleBarDragPlanner.computeSnapBounds(action.uppercase(), workArea, titleBarHeightPx) ?: return
+            }
+            "RESTORE" -> {
+                val target = savedRestoreBounds.remove(task.taskId)
+                    ?: TitleBarDragPlanner.computeDefaultRestoreBounds(workArea, titleBarHeightPx)
                 ioExecutor.execute {
                     client.focusTask(task.taskId)
                     client.resizeTask(task.taskId, target)
                 }
             }
-            "UP", "MAXIMIZE" -> {
-                if (!isMax) {
+            else -> {
+                if (currentState == null) {
                     savedRestoreBounds[task.taskId] = task.bounds
                 }
-                val target = TitleBarDragPlanner.computeSnapBounds("MAXIMIZE", workArea, titleBarHeightPx) ?: return
+                val target = TitleBarDragPlanner.computeSnapBounds(resolved, workArea, titleBarHeightPx) ?: return
                 ioExecutor.execute {
                     client.focusTask(task.taskId)
                     client.resizeTask(task.taskId, target)
-                }
-            }
-            "DOWN" -> {
-                if (isMax) {
-                    val target = savedRestoreBounds.remove(task.taskId)
-                        ?: TitleBarDragPlanner.computeDefaultRestoreBounds(workArea, titleBarHeightPx)
-                    ioExecutor.execute {
-                        client.focusTask(task.taskId)
-                        client.resizeTask(task.taskId, target)
-                    }
-                } else {
-                    ioExecutor.execute {
-                        client.minimizeTask(task.taskId, homePackage)
-                    }
                 }
             }
         }
@@ -294,16 +375,12 @@ class TitleBarOverlayManager(
                     entry.lastTitleBarHeightPx,
                 )
         } else {
-            val alreadySnapped = TitleBarDragPlanner.isMaximized(
-                entry.lastTaskBounds,
-                entry.lastWorkArea,
-                entry.lastTitleBarHeightPx,
-            ) || TitleBarDragPlanner.isFullHeightSnapped(
+            val currentState = TitleBarDragPlanner.detectSnapState(
                 entry.lastTaskBounds,
                 entry.lastWorkArea,
                 entry.lastTitleBarHeightPx,
             )
-            if ((action == "MAXIMIZE" || action == "LEFT" || action == "RIGHT") && !alreadySnapped) {
+            if (currentState == null) {
                 savedRestoreBounds[taskId] = entry.lastTaskBounds
             }
             TitleBarDragPlanner.computeSnapBounds(
@@ -493,10 +570,20 @@ class TitleBarOverlayManager(
 
         val btnColor = Color.parseColor("#CBD5DF")
         addBtn("◧", btnColor) {
-            performSnap(task.taskId, entry, "LEFT")
+            val cur = TitleBarDragPlanner.detectSnapState(
+                entry.lastTaskBounds,
+                entry.lastWorkArea,
+                entry.lastTitleBarHeightPx,
+            )
+            performSnap(task.taskId, entry, TitleBarDragPlanner.nextButtonSnapAction(cur, "LEFT"))
         }
         addBtn("◨", btnColor) {
-            performSnap(task.taskId, entry, "RIGHT")
+            val cur = TitleBarDragPlanner.detectSnapState(
+                entry.lastTaskBounds,
+                entry.lastWorkArea,
+                entry.lastTitleBarHeightPx,
+            )
+            performSnap(task.taskId, entry, TitleBarDragPlanner.nextButtonSnapAction(cur, "RIGHT"))
         }
         addBtn("—", btnColor) {
             val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
