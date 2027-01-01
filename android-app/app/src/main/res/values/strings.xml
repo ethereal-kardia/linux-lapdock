@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">EtherealLapdock</string>
+    <string name="tile_label">横画面ロック</string>
+    <string name="accessibility_service_label">EtherealLapdock スナップ</string>
+    <string name="accessibility_service_description">物理キーボードのショートカット（Win+矢印 / Win+R）で左右分割スナップ・最大化・横画面ロック切替を行います。</string>
 </resources>
