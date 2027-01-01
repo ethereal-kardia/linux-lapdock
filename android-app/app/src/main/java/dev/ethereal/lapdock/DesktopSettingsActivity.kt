@@ -1,9 +1,12 @@
 package dev.ethereal.lapdock
 
+import android.app.ActivityOptions
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import dev.ethereal.lapdock.window.RotationOverlayService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -54,6 +57,7 @@ class DesktopSettingsActivity : ComponentActivity() {
                         launchDisplayId = launchDisplayId,
                         card = card,
                         accent = accent,
+                        onOpenWindowControl = { openWindowControlSettings(launchDisplayId) },
                         onOpenOverlayPermission = { openOverlayPermission() },
                         onRestartOverlay = { restartDesktopOverlay(launchDisplayId) },
                         onClose = { finish() },
@@ -61,6 +65,19 @@ class DesktopSettingsActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun openWindowControlSettings(displayId: Int) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(RotationOverlayService.EXTRA_INITIAL_TAB, RotationOverlayService.TAB_WINDOW)
+        }
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && displayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+        } else {
+            null
+        }
+        runCatching { startActivity(intent, opts) }
     }
 
     private fun openOverlayPermission() {
@@ -85,6 +102,7 @@ private fun DesktopSettingsScreen(
     launchDisplayId: Int,
     card: Color,
     accent: Color,
+    onOpenWindowControl: () -> Unit,
     onOpenOverlayPermission: () -> Unit,
     onRestartOverlay: () -> Unit,
     onClose: () -> Unit,
@@ -418,6 +436,12 @@ private fun DesktopSettingsScreen(
                 ) {
                     Text("オーバーレイ権限を許可する")
                 }
+            }
+            OutlinedButton(
+                onClick = onOpenWindowControl,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("本体画面の回転ガード・スナップ設定を開く", color = accent)
             }
             OutlinedButton(
                 onClick = onRestartOverlay,

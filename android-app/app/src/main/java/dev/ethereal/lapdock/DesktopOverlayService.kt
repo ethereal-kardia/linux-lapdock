@@ -40,6 +40,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import dev.ethereal.lapdock.window.RotationOverlayService
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1068,12 +1069,14 @@ class DesktopOverlayService : Service() {
             if (pos != TaskbarPosition.TOP) menu.add(0, 2, 8, "配置: 上 (横) に移動")
             if (pos != TaskbarPosition.LEFT) menu.add(0, 3, 9, "配置: 左 (縦) に移動")
             menu.add(0, 4, 10, "デスクトップ設定を開く")
+            menu.add(0, 5, 11, "本体画面の回転・スナップ設定を開く")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
                     2 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.TOP)
                     3 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.LEFT)
                     4 -> openDesktopSettingsOnLapdock()
+                    5 -> openWindowControlOnLapdock()
                     6 -> DesktopPrefs.setTaskbarToolbarEnabled(this@DesktopOverlayService, !toolbarEnabled)
                     7 -> DesktopPrefs.setTaskbarShowToolbarLabels(this@DesktopOverlayService, !showToolbarLabels)
                     8 -> DesktopPrefs.setTaskbarShowTaskLabels(this@DesktopOverlayService, !showTaskLabels)
@@ -1095,9 +1098,9 @@ class DesktopOverlayService : Service() {
         val isPinned = DesktopPrefs.pinnedPackages(this).contains(pkg)
         PopupMenu(ctx, anchor).apply {
             if (task != null) {
-                menu.add(0, 10, 0, "左半分にスナップ (EtherealWindow)")
-                menu.add(0, 11, 1, "右半分にスナップ (EtherealWindow)")
-                menu.add(0, 12, 2, "最大化 (EtherealWindow)")
+                menu.add(0, 10, 0, "左半分にスナップ")
+                menu.add(0, 11, 1, "右半分にスナップ")
+                menu.add(0, 12, 2, "最大化")
                 menu.add(0, 13, 3, "最小化")
                 menu.add(0, 14, 4, "閉じる")
             } else {
@@ -1678,6 +1681,19 @@ class DesktopOverlayService : Service() {
         val intent = Intent(this, DesktopSettingsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("display_id", targetDisplayId)
+        }
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()
+        } else {
+            null
+        }
+        runCatching { startActivity(intent, opts) }
+    }
+
+    private fun openWindowControlOnLapdock() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(RotationOverlayService.EXTRA_INITIAL_TAB, RotationOverlayService.TAB_WINDOW)
         }
         val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
             ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()
