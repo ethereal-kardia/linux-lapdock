@@ -22,6 +22,11 @@ object DesktopPrefs {
     private const val KEY_TASKBAR_HORIZONTAL_SIZE_DP = "taskbar_horizontal_size_dp"
     private const val KEY_TASKBAR_VERTICAL_SIZE_DP = "taskbar_vertical_size_dp"
     private const val KEY_TASKBAR_AUTO_HIDE = "taskbar_auto_hide"
+    private const val KEY_TASKBAR_TOOLBAR_ENABLED = "taskbar_toolbar_enabled"
+    private const val KEY_TASKBAR_SHOW_TOOLBAR_LABELS = "taskbar_show_toolbar_labels"
+    private const val KEY_TASKBAR_SHOW_TASK_LABELS = "taskbar_show_task_labels"
+    private const val KEY_TASKBAR_TOOLBAR_LENGTH_DP = "taskbar_toolbar_length_dp"
+    private const val KEY_TASKBAR_LOCKED = "taskbar_locked"
     private const val KEY_ALLOW_OVERLAY_ON_SETTINGS = "allow_overlay_on_settings"
     private const val KEY_TITLE_BAR_ENABLED = "title_bar_enabled"
     private const val KEY_TITLE_BAR_HEIGHT_DP = "title_bar_height_dp"
@@ -54,19 +59,65 @@ object DesktopPrefs {
     fun taskbarHorizontalSizeDp(context: Context): Int {
         val sp = prefs(context)
         val fallback = if (sp.contains(KEY_TASKBAR_SIZE_DP)) sp.getInt(KEY_TASKBAR_SIZE_DP, 52) else 52
-        return sp.getInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, fallback).coerceIn(40, 72)
+        return TaskbarLayoutModel.clampHorizontalSizeDp(sp.getInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, fallback))
     }
 
     fun setTaskbarHorizontalSizeDp(context: Context, dp: Int) {
-        prefs(context).edit().putInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, dp.coerceIn(40, 72)).apply()
+        prefs(context).edit()
+            .putInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, TaskbarLayoutModel.clampHorizontalSizeDp(dp))
+            .apply()
         notifyChanged(context)
     }
 
     fun taskbarVerticalSizeDp(context: Context): Int =
-        prefs(context).getInt(KEY_TASKBAR_VERTICAL_SIZE_DP, 64).coerceIn(40, 84)
+        TaskbarLayoutModel.clampVerticalSizeDp(prefs(context).getInt(KEY_TASKBAR_VERTICAL_SIZE_DP, 64))
 
     fun setTaskbarVerticalSizeDp(context: Context, dp: Int) {
-        prefs(context).edit().putInt(KEY_TASKBAR_VERTICAL_SIZE_DP, dp.coerceIn(40, 84)).apply()
+        prefs(context).edit()
+            .putInt(KEY_TASKBAR_VERTICAL_SIZE_DP, TaskbarLayoutModel.clampVerticalSizeDp(dp))
+            .apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarToolbarEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TASKBAR_TOOLBAR_ENABLED, true)
+
+    fun setTaskbarToolbarEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TASKBAR_TOOLBAR_ENABLED, enabled).apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarShowToolbarLabels(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TASKBAR_SHOW_TOOLBAR_LABELS, false)
+
+    fun setTaskbarShowToolbarLabels(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TASKBAR_SHOW_TOOLBAR_LABELS, enabled).apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarShowTaskLabels(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TASKBAR_SHOW_TASK_LABELS, true)
+
+    fun setTaskbarShowTaskLabels(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TASKBAR_SHOW_TASK_LABELS, enabled).apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarToolbarLengthDp(context: Context): Int =
+        TaskbarLayoutModel.clampToolbarLengthDp(prefs(context).getInt(KEY_TASKBAR_TOOLBAR_LENGTH_DP, 0))
+
+    fun setTaskbarToolbarLengthDp(context: Context, dp: Int) {
+        prefs(context).edit()
+            .putInt(KEY_TASKBAR_TOOLBAR_LENGTH_DP, TaskbarLayoutModel.clampToolbarLengthDp(dp))
+            .apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarLocked(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TASKBAR_LOCKED, false)
+
+    fun setTaskbarLocked(context: Context, locked: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TASKBAR_LOCKED, locked).apply()
         notifyChanged(context)
     }
 
@@ -188,6 +239,17 @@ object DesktopPrefs {
         return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
     }
 
+    fun setPinnedPackages(context: Context, packages: List<String>) {
+        val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        prefs(context).edit().putString(KEY_PINNED_PACKAGES, cleaned.joinToString(",")).apply()
+        notifyChanged(context)
+    }
+
+    fun movePinnedPackage(context: Context, packageName: String, delta: Int) {
+        val updated = TaskbarLayoutModel.moveItemBy(pinnedPackages(context), packageName, delta)
+        setPinnedPackages(context, updated)
+    }
+
     fun togglePin(context: Context, packageName: String) {
         val cur = pinnedPackages(context).toMutableList()
         if (cur.contains(packageName)) {
@@ -195,8 +257,7 @@ object DesktopPrefs {
         } else {
             cur.add(packageName)
         }
-        prefs(context).edit().putString(KEY_PINNED_PACKAGES, cur.joinToString(",")).apply()
-        notifyChanged(context)
+        setPinnedPackages(context, cur)
     }
 
     fun notifyChanged(context: Context) {
