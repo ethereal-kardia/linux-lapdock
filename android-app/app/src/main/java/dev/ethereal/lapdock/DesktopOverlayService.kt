@@ -76,6 +76,14 @@ class DesktopOverlayService : Service() {
     private var taskbarRoot: LinearLayout? = null
     private var autoHideTriggerView: View? = null
     private var appContainer: LinearLayout? = null
+    private var toolbarContainer: LinearLayout? = null
+    private var toolbarSeparatorView: View? = null
+    private var taskbarLayoutParams: WindowManager.LayoutParams? = null
+    private val appLabelCache = HashMap<String, String>()
+    private var manualTaskOrder: List<String> = emptyList()
+    private var isDraggingTaskbar: Boolean = false
+    private var lastToolbarVisiblePackages: List<String> = emptyList()
+    private var lastOrderedRunningPackages: List<String> = emptyList()
     private var clockView: TextView? = null
     private var batteryView: TextView? = null
     private var statusDot: View? = null
@@ -340,6 +348,51 @@ class DesktopOverlayService : Service() {
         }
         root.addView(recentsBtn)
 
+        val toolbarEnabledNow = DesktopPrefs.taskbarToolbarEnabled(this)
+        val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
+        val toolbarBar = LinearLayout(ctx).apply {
+            orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
+            visibility = if (toolbarEnabledNow) View.VISIBLE else View.GONE
+        }
+        toolbarBar.layoutParams = if (isHorizontal) {
+            LinearLayout.LayoutParams(
+                if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        } else {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        root.addView(toolbarBar)
+        toolbarContainer = toolbarBar
+
+        val separator = TaskbarUiHelper.createSeparatorView(
+            ctx = ctx,
+            isHorizontal = isHorizontal,
+            locked = DesktopPrefs.taskbarLocked(this),
+            dpToPx = ::dpToPx,
+        )
+        separator.visibility = if (toolbarEnabledNow) View.VISIBLE else View.GONE
+        separator.setOnLongClickListener {
+            showTaskbarContextMenu(it)
+            true
+        }
+        separator.setOnGenericMotionListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.actionButton == MotionEvent.BUTTON_SECONDARY
+            ) {
+                showTaskbarContextMenu(v)
+                true
+            } else {
+                false
+            }
+        }
+        root.addView(separator)
+        toolbarSeparatorView = separator
+
         val appsLinear = LinearLayout(ctx).apply {
             orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
@@ -444,6 +497,7 @@ class DesktopOverlayService : Service() {
                 TaskbarPosition.LEFT -> Gravity.START or Gravity.TOP
             }
         }
+        taskbarLayoutParams = params
 
         if (autoHide) {
             root.visibility = View.GONE
@@ -531,6 +585,7 @@ class DesktopOverlayService : Service() {
     }
 
     private fun updateTaskbarState(state: DesktopState?) {
+        if (isDraggingTaskbar) return
         clockView?.text = timeFmt.format(Date())
         batteryView?.text = "${readBatteryPct()}%"
         statusDot?.background = pillDrawable(
@@ -540,6 +595,7 @@ class DesktopOverlayService : Service() {
         val container = appContainer ?: return
         val ctx = displayCtx ?: return
         container.removeAllViews()
+        toolbarContainer?.removeAllViews()
 
         val activeHomePkg = DesktopPrefs.resolveActiveHomePackage(this)
         val pinned = DesktopPrefs.pinnedPackages(this).filter { it != activeHomePkg }
@@ -553,63 +609,133 @@ class DesktopOverlayService : Service() {
                 runningByPkg[t.packageName] = t
             }
         }
-        val orderedPkgs = LinkedHashSet<String>().apply {
-            addAll(pinned)
-            addAll(runningByPkg.keys)
-        }
+        val orderedRunningPkgs = TaskbarLayoutModel.mergeManualOrder(
+            runningByPkg.keys.toList(),
+            manualTaskOrder,
+        )
+        manualTaskOrder = orderedRunningPkgs
+        lastOrderedRunningPackages = orderedRunningPkgs
 
         val pos = DesktopPrefs.taskbarPosition(this)
         val isHorizontal = pos != TaskbarPosition.LEFT
-        val iconBoxPx = dpToPx(38)
-        for (pkg in orderedPkgs) {
-            val task = runningByPkg[pkg]
-            val item = FrameLayout(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(iconBoxPx, iconBoxPx).apply {
-                    if (isHorizontal) {
-                        leftMargin = dpToPx(3)
-                        rightMargin = dpToPx(3)
-                    } else {
-                        topMargin = dpToPx(3)
-                        bottomMargin = dpToPx(3)
+        val barSizeDp = DesktopPrefs.taskbarSizeDp(this, pos)
+        val showToolbarLabels = TaskbarLayoutModel.shouldRenderLabel(
+            DesktopPrefs.taskbarShowToolbarLabels(this),
+            pos,
+            barSizeDp,
+        )
+        val showTaskLabels = TaskbarLayoutModel.shouldRenderLabel(
+            DesktopPrefs.taskbarShowTaskLabels(this),
+            pos,
+            barSizeDp,
+        )
+        val toolbarEnabled = DesktopPrefs.taskbarToolbarEnabled(this)
+
+        if (toolbarEnabled) {
+            val toolbar = toolbarContainer
+            if (toolbar != null) {
+                val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
+                val maxToolbarPx = if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else 0
+                val itemLengthsPx = pinned.map {
+                    TaskbarUiHelper.estimateItemLengthPx(showToolbarLabels, isHorizontal, ::dpToPx)
+                }
+                val partition = TaskbarLayoutModel.partitionToolbarItems(
+                    pinned,
+                    maxToolbarPx,
+                    itemLengthsPx,
+                    dpToPx(32),
+                )
+                lastToolbarVisiblePackages = partition.visible
+                partition.visible.forEach { pkg ->
+                    val task = runningByPkg[pkg]
+                    val item = TaskbarUiHelper.createTaskbarItemView(
+                        ctx = ctx,
+                        pm = packageManager,
+                        pkg = pkg,
+                        label = TaskbarUiHelper.resolveAppLabel(packageManager, pkg, appLabelCache),
+                        task = task,
+                        pos = pos,
+                        showLabel = showToolbarLabels,
+                        isToolbarItem = true,
+                        dpToPx = ::dpToPx,
+                        pillDrawable = ::pillDrawable,
+                    )
+                    item.setOnClickListener {
+                        removeStartMenu()
+                        ioExecutor.execute {
+                            val runningTask = runningByPkg[pkg]
+                            if (runningTask != null) client.focusTask(runningTask.taskId)
+                            else client.launchApp(pkg, targetDisplayId)
+                        }
                     }
+                    item.setOnLongClickListener {
+                        showAppItemContextMenu(it, pkg, runningByPkg[pkg], isToolbarItem = true)
+                        true
+                    }
+                    item.setOnGenericMotionListener { v, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                            event.actionButton == MotionEvent.BUTTON_SECONDARY
+                        ) {
+                            showAppItemContextMenu(v, pkg, runningByPkg[pkg], isToolbarItem = true)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    toolbar.addView(item)
                 }
-                val bgColor = when {
-                    task?.focused == true -> Color.parseColor("#355060")
-                    task != null -> Color.parseColor("#24303B")
-                    else -> Color.TRANSPARENT
+                if (partition.overflow.isNotEmpty()) {
+                    val overflowBtn = TaskbarUiHelper.createOverflowButtonView(
+                        ctx = ctx,
+                        isHorizontal = isHorizontal,
+                        overflowCount = partition.overflow.size,
+                        dpToPx = ::dpToPx,
+                        pillDrawable = ::pillDrawable,
+                    ) { v ->
+                        TaskbarUiHelper.showOverflowPopupMenu(
+                            ctx = ctx,
+                            anchor = v,
+                            overflowPackages = partition.overflow,
+                            labelResolver = { pkg ->
+                                TaskbarUiHelper.resolveAppLabel(packageManager, pkg, appLabelCache)
+                            },
+                        ) { pkg ->
+                            removeStartMenu()
+                            ioExecutor.execute {
+                                val runningTask = runningByPkg[pkg]
+                                if (runningTask != null) client.focusTask(runningTask.taskId)
+                                else client.launchApp(pkg, targetDisplayId)
+                            }
+                        }
+                    }
+                    toolbar.addView(overflowBtn)
                 }
-                background = pillDrawable(bgColor, dpToPx(8))
             }
+            toolbarSeparatorView?.visibility = if (pinned.isNotEmpty()) View.VISIBLE else View.GONE
+        }
 
-            val iconView = ImageView(ctx).apply {
-                val pad = dpToPx(6)
-                setPadding(pad, pad, pad, pad)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                val drawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
-                if (drawable != null) {
-                    setImageDrawable(drawable)
-                }
-            }
-            item.addView(iconView, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ))
-
-            if (task != null) {
-                val indicator = View(ctx).apply {
-                    setBackgroundColor(if (task.focused) Color.parseColor("#3FB8C9") else Color.parseColor("#8A97A3"))
-                }
-                val indParams = when (pos) {
-                    TaskbarPosition.BOTTOM ->
-                        FrameLayout.LayoutParams(dpToPx(16), dpToPx(3), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-                    TaskbarPosition.TOP ->
-                        FrameLayout.LayoutParams(dpToPx(16), dpToPx(3), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-                    TaskbarPosition.LEFT ->
-                        FrameLayout.LayoutParams(dpToPx(3), dpToPx(16), Gravity.START or Gravity.CENTER_VERTICAL)
-                }
-                item.addView(indicator, indParams)
-            }
-
+        val renderPkgs: List<String> = if (toolbarEnabled) {
+            orderedRunningPkgs
+        } else {
+            LinkedHashSet<String>().apply {
+                addAll(pinned)
+                addAll(orderedRunningPkgs)
+            }.toList()
+        }
+        for (pkg in renderPkgs) {
+            val task = runningByPkg[pkg]
+            val item = TaskbarUiHelper.createTaskbarItemView(
+                ctx = ctx,
+                pm = packageManager,
+                pkg = pkg,
+                label = TaskbarUiHelper.resolveAppLabel(packageManager, pkg, appLabelCache),
+                task = task,
+                pos = pos,
+                showLabel = showTaskLabels,
+                isToolbarItem = false,
+                dpToPx = ::dpToPx,
+                pillDrawable = ::pillDrawable,
+            )
             item.setOnClickListener {
                 removeStartMenu()
                 ioExecutor.execute {
@@ -621,14 +747,14 @@ class DesktopOverlayService : Service() {
                 }
             }
             item.setOnLongClickListener {
-                showAppItemContextMenu(it, pkg, task)
+                showAppItemContextMenu(it, pkg, task, isToolbarItem = false)
                 true
             }
             item.setOnGenericMotionListener { v, event ->
                 if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
                     event.actionButton == MotionEvent.BUTTON_SECONDARY
                 ) {
-                    showAppItemContextMenu(v, pkg, task)
+                    showAppItemContextMenu(v, pkg, task, isToolbarItem = false)
                     true
                 } else {
                     false
@@ -647,12 +773,22 @@ class DesktopOverlayService : Service() {
     private fun showTaskbarContextMenu(anchor: View) {
         val ctx = displayCtx ?: return
         val pos = DesktopPrefs.taskbarPosition(this)
+        val toolbarEnabled = DesktopPrefs.taskbarToolbarEnabled(this)
+        val showToolbarLabels = DesktopPrefs.taskbarShowToolbarLabels(this)
+        val showTaskLabels = DesktopPrefs.taskbarShowTaskLabels(this)
+        val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
+        val locked = DesktopPrefs.taskbarLocked(this)
         PopupMenu(ctx, anchor).apply {
             if (pos != TaskbarPosition.BOTTOM) menu.add(0, 1, 0, "タスクバーを下 (横) に移動")
             if (pos != TaskbarPosition.TOP) menu.add(0, 2, 1, "タスクバーを上 (横) に移動")
             if (pos != TaskbarPosition.LEFT) menu.add(0, 3, 2, "タスクバーを左 (縦) に移動")
             menu.add(0, 4, 3, "デスクトップ設定を開く")
             menu.add(0, 5, 4, "EtherealWindow (スナップ設定) を開く")
+            menu.add(0, 6, 5, if (toolbarEnabled) "ツールバーを非表示にする" else "ツールバーを表示する")
+            menu.add(0, 7, 6, if (showToolbarLabels) "ツールバーのラベルを非表示にする" else "ツールバーのラベルを表示する")
+            menu.add(0, 8, 7, if (showTaskLabels) "タスクのラベルを非表示にする" else "タスクのラベルを表示する")
+            if (toolbarLengthDp > 0) menu.add(0, 9, 8, "ツールバー幅を自動フィットに戻す")
+            menu.add(0, 10, 9, if (locked) "タスクバーのロックを解除" else "タスクバーを固定 (ロック) する")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
@@ -660,6 +796,13 @@ class DesktopOverlayService : Service() {
                     3 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.LEFT)
                     4 -> openDesktopSettingsOnLapdock()
                     5 -> openPackageOnLapdock("jp.kirin.ethereal.window")
+                    6 -> DesktopPrefs.setTaskbarToolbarEnabled(this@DesktopOverlayService, !toolbarEnabled)
+                    7 -> DesktopPrefs.setTaskbarShowToolbarLabels(this@DesktopOverlayService, !showToolbarLabels)
+                    8 -> DesktopPrefs.setTaskbarShowTaskLabels(this@DesktopOverlayService, !showTaskLabels)
+                    9 -> if (DesktopPrefs.taskbarToolbarLengthDp(this@DesktopOverlayService) > 0) {
+                        DesktopPrefs.setTaskbarToolbarLengthDp(this@DesktopOverlayService, 0)
+                    }
+                    10 -> DesktopPrefs.setTaskbarLocked(this@DesktopOverlayService, !locked)
                 }
                 true
             }
@@ -667,7 +810,7 @@ class DesktopOverlayService : Service() {
         }
     }
 
-    private fun showAppItemContextMenu(anchor: View, pkg: String, task: DesktopTask?) {
+    private fun showAppItemContextMenu(anchor: View, pkg: String, task: DesktopTask?, isToolbarItem: Boolean = false) {
         val ctx = displayCtx ?: return
         val isPinned = DesktopPrefs.pinnedPackages(this).contains(pkg)
         PopupMenu(ctx, anchor).apply {
@@ -680,7 +823,9 @@ class DesktopOverlayService : Service() {
             } else {
                 menu.add(0, 15, 0, "起動")
             }
-            menu.add(0, 16, 5, if (isPinned) "ピン留めを外す" else "タスクバーにピン留め")
+            menu.add(0, 17, 5, "前へ移動 (左/上)")
+            menu.add(0, 18, 6, "後ろへ移動 (右/下)")
+            menu.add(0, 16, 7, if (isPinned) "ピン留めを外す" else "タスクバーにピン留め")
             setOnMenuItemClickListener { item ->
                 val state = lastState
                 val wa = state?.workArea ?: WorkAreaCalculator.compute(
@@ -716,6 +861,22 @@ class DesktopOverlayService : Service() {
                     14 -> task?.let { ioExecutor.execute { client.closeTask(it.taskId) } }
                     15 -> ioExecutor.execute { client.launchApp(pkg, targetDisplayId) }
                     16 -> DesktopPrefs.togglePin(this@DesktopOverlayService, pkg)
+                    17 -> {
+                        if (isToolbarItem || task == null) {
+                            DesktopPrefs.movePinnedPackage(this@DesktopOverlayService, pkg, -1)
+                        } else {
+                            manualTaskOrder = TaskbarLayoutModel.moveItemBy(manualTaskOrder, pkg, -1)
+                            updateTaskbarState(lastState)
+                        }
+                    }
+                    18 -> {
+                        if (isToolbarItem || task == null) {
+                            DesktopPrefs.movePinnedPackage(this@DesktopOverlayService, pkg, +1)
+                        } else {
+                            manualTaskOrder = TaskbarLayoutModel.moveItemBy(manualTaskOrder, pkg, +1)
+                            updateTaskbarState(lastState)
+                        }
+                    }
                 }
                 true
             }
@@ -1243,6 +1404,9 @@ class DesktopOverlayService : Service() {
         runCatching { displayWm?.removeView(v) }
         taskbarRoot = null
         appContainer = null
+        toolbarContainer = null
+        toolbarSeparatorView = null
+        taskbarLayoutParams = null
     }
 
     private fun openDesktopSettingsOnLapdock() {
