@@ -12,7 +12,7 @@ docker run --rm \
     set -euo pipefail
     BUILD_DIR="$(mktemp -d)"
     trap "rm -rf \"${BUILD_DIR}\"" EXIT
-    javac --release 11 -encoding UTF-8 -d "${BUILD_DIR}" /work/WindowMgrServer.java
+    javac --release 11 -encoding UTF-8 -d "${BUILD_DIR}" /work/*.java
     D8="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name d8 | sort -V | tail -n 1)"
     "${D8}" --output "${BUILD_DIR}" "${BUILD_DIR}"/*.class
     cp "${BUILD_DIR}/classes.dex" /work/window_mgr.dex

@@ -72,6 +72,7 @@ public final class WindowMgrServer {
                 port = Integer.parseInt(args[i + 1]);
             }
         }
+        BiometricFocusGuard.start();
         ExecutorService pool = Executors.newCachedThreadPool();
         try (ServerSocket server = new ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))) {
             System.out.println("[window_mgr] listening on 127.0.0.1:" + port);
@@ -134,6 +135,16 @@ public final class WindowMgrServer {
     private static String route(String method, String path, String query, String body) throws Exception {
         if ("GET".equals(method) && "/health".equals(path)) {
             return "{\"ok\":true,\"version\":\"1\"}";
+        }
+        if ("GET".equals(method) && "/biometric-guard/status".equals(path)) {
+            return BiometricFocusGuard.statusJson();
+        }
+        if ("POST".equals(method) && "/display/focus".equals(path)) {
+            int did = jsonInt(body, "displayId", -1);
+            if (did < 0) return "{\"ok\":false,\"error\":\"invalid displayId\"}";
+            String mode = focusDisplay(did);
+            boolean ok = !mode.startsWith("error:");
+            return "{\"ok\":" + ok + ",\"displayId\":" + did + ",\"mode\":\"" + esc(mode) + "\"}";
         }
         if ("GET".equals(method) && "/state".equals(path)) {
             int reqDisplayId = queryInt(query, "displayId", -1);
@@ -441,6 +452,66 @@ public final class WindowMgrServer {
         return st;
     }
 
+    private static final Pattern FOCUSED_DISPLAY_RE = Pattern.compile("FocusedDisplayId:\\s*(\\d+)");
+    private static final Pattern ANY_TASK_RE = Pattern.compile("Task=(\\d+)\\s+type=(?:standard|home)\\b");
+
+    static int getFocusedDisplayId() {
+        try {
+            String dump = runCmd("dumpsys", "input");
+            Matcher m = FOCUSED_DISPLAY_RE.matcher(dump);
+            if (m.find()) {
+                return Integer.parseInt(m.group(1));
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    static String focusDisplay(int displayId) {
+        String err = invokeAtmInt("focusTopTask", displayId);
+        if (err == null) {
+            return "focusTopTask";
+        }
+        int topTaskId = findTopTaskIdOnDisplay(displayId);
+        if (topTaskId > 0) {
+            String setErr = invokeAtmInt("setFocusedTask", topTaskId);
+            if (setErr == null) {
+                return "setFocusedTask:" + topTaskId;
+            }
+            return "error:focusTopTask=" + err + ";setFocusedTask=" + setErr;
+        }
+        return "error:focusTopTask=" + err + ";noTopTaskOnDisplay=" + displayId;
+    }
+
+    private static int findTopTaskIdOnDisplay(int targetDisplayId) {
+        try {
+            String dump = runCmd("dumpsys", "activity", "containers");
+            String[] lines = dump.split("\\r?\\n");
+            boolean inTarget = false;
+            for (String ln : lines) {
+                Matcher dm = ANY_DISPLAY_RE.matcher(ln);
+                if (dm.find()) {
+                    int id = Integer.parseInt(dm.group(1));
+                    if (inTarget && id != targetDisplayId) {
+                        break;
+                    }
+                    if (id == targetDisplayId) {
+                        inTarget = true;
+                        continue;
+                    }
+                }
+                if (inTarget) {
+                    Matcher tm = ANY_TASK_RE.matcher(ln);
+                    if (tm.find()) {
+                        return Integer.parseInt(tm.group(1));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
     private static volatile Object cachedAtm;
 
     private static Object getAtm() throws Exception {
@@ -569,7 +640,7 @@ public final class WindowMgrServer {
         return m.find() ? m.group(1) : def;
     }
 
-    private static String esc(String s) {
+    static String esc(String s) {
         if (s == null) return "";
         return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
     }
