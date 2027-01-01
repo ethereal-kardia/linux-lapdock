@@ -82,6 +82,7 @@ class DesktopOverlayService : Service() {
     private val appLabelCache = HashMap<String, String>()
     private var manualTaskOrder: List<String> = emptyList()
     private var isDraggingTaskbar: Boolean = false
+    private var lastContextMenuShownMs: Long = 0L
     private var lastToolbarVisiblePackages: List<String> = emptyList()
     private var lastOrderedRunningPackages: List<String> = emptyList()
     private var clockView: TextView? = null
@@ -409,6 +410,11 @@ class DesktopOverlayService : Service() {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             }
         }
+        attachTaskbarContextMenuTrigger(root)
+        attachTaskbarContextMenuTrigger(recentsBtn, allowLongClick = true)
+        attachTaskbarContextMenuTrigger(toolbarBar)
+        attachTaskbarContextMenuTrigger(scroller)
+        attachTaskbarContextMenuTrigger(appsLinear)
         root.addView(scroller)
         appContainer = appsLinear
 
@@ -417,6 +423,7 @@ class DesktopOverlayService : Service() {
             gravity = Gravity.CENTER
             setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(2))
         }
+        attachTaskbarContextMenuTrigger(tray, allowLongClick = true)
 
         val dot = View(ctx).apply {
             val sz = dpToPx(8)
@@ -446,6 +453,8 @@ class DesktopOverlayService : Service() {
             setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(2))
         }
         clockView = clk
+        attachTaskbarContextMenuTrigger(batt, allowLongClick = true)
+        attachTaskbarContextMenuTrigger(clk, allowLongClick = true)
         tray.addView(clk)
 
         val settingsBtn = TextView(ctx).apply {
@@ -969,7 +978,46 @@ class DesktopOverlayService : Service() {
         titleBarManager?.update(state, DesktopPrefs.titleBarEnabled(this), titleBarPx)
     }
 
+    private fun attachTaskbarContextMenuTrigger(target: View, allowLongClick: Boolean = false) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            target.setOnContextClickListener { v ->
+                showTaskbarContextMenu(v)
+                true
+            }
+        }
+        target.setOnGenericMotionListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.actionButton == MotionEvent.BUTTON_SECONDARY
+            ) {
+                showTaskbarContextMenu(v)
+                true
+            } else {
+                false
+            }
+        }
+        target.setOnTouchListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                (event.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+            ) {
+                showTaskbarContextMenu(v)
+                true
+            } else {
+                false
+            }
+        }
+        if (allowLongClick) {
+            target.setOnLongClickListener { v ->
+                showTaskbarContextMenu(v)
+                true
+            }
+        }
+    }
+
     private fun showTaskbarContextMenu(anchor: View) {
+        val now = System.currentTimeMillis()
+        if (now - lastContextMenuShownMs < 250L) return
+        lastContextMenuShownMs = now
+
         val ctx = displayCtx ?: return
         val pos = DesktopPrefs.taskbarPosition(this)
         val toolbarEnabled = DesktopPrefs.taskbarToolbarEnabled(this)
@@ -977,17 +1025,21 @@ class DesktopOverlayService : Service() {
         val showTaskLabels = DesktopPrefs.taskbarShowTaskLabels(this)
         val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
         val locked = DesktopPrefs.taskbarLocked(this)
+        val autoHide = DesktopPrefs.taskbarAutoHide(this)
+        val naturalScroll = DesktopPrefs.touchpadNaturalScroll(this)
         PopupMenu(ctx, anchor).apply {
-            if (pos != TaskbarPosition.BOTTOM) menu.add(0, 1, 0, "タスクバーを下 (横) に移動")
-            if (pos != TaskbarPosition.TOP) menu.add(0, 2, 1, "タスクバーを上 (横) に移動")
-            if (pos != TaskbarPosition.LEFT) menu.add(0, 3, 2, "タスクバーを左 (縦) に移動")
-            menu.add(0, 4, 3, "デスクトップ設定を開く")
-            menu.add(0, 5, 4, "EtherealWindow (スナップ設定) を開く")
-            menu.add(0, 6, 5, if (toolbarEnabled) "ツールバーを非表示にする" else "ツールバーを表示する")
-            menu.add(0, 7, 6, if (showToolbarLabels) "ツールバーのラベルを非表示にする" else "ツールバーのラベルを表示する")
-            menu.add(0, 8, 7, if (showTaskLabels) "タスクのラベルを非表示にする" else "タスクのラベルを表示する")
-            if (toolbarLengthDp > 0) menu.add(0, 9, 8, "ツールバー幅を自動フィットに戻す")
-            menu.add(0, 10, 9, if (locked) "タスクバーのロックを解除" else "タスクバーを固定 (ロック) する")
+            menu.add(0, 6, 0, if (toolbarEnabled) "✓ ツールバーを表示" else "ツールバーを表示")
+            menu.add(0, 7, 1, if (showToolbarLabels) "✓ ツールバーのラベルを表示" else "ツールバーのラベルを表示")
+            menu.add(0, 8, 2, if (showTaskLabels) "✓ タスクのラベルを表示" else "タスクのラベルを表示")
+            if (toolbarLengthDp > 0) menu.add(0, 9, 3, "ツールバー幅を自動フィットに戻す")
+            menu.add(0, 10, 4, if (locked) "✓ タスクバーを固定 (ロック)" else "タスクバーを固定 (ロック)")
+            menu.add(0, 11, 5, if (autoHide) "✓ タスクバーを自動的に隠す" else "タスクバーを自動的に隠す")
+            menu.add(0, 12, 6, if (naturalScroll) "✓ タッチパッド: スクロール反転" else "タッチパッド: スクロール反転")
+            if (pos != TaskbarPosition.BOTTOM) menu.add(0, 1, 7, "配置: 下 (横) に移動")
+            if (pos != TaskbarPosition.TOP) menu.add(0, 2, 8, "配置: 上 (横) に移動")
+            if (pos != TaskbarPosition.LEFT) menu.add(0, 3, 9, "配置: 左 (縦) に移動")
+            menu.add(0, 4, 10, "デスクトップ設定を開く")
+            menu.add(0, 5, 11, "EtherealWindow (スナップ設定) を開く")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
@@ -1002,6 +1054,8 @@ class DesktopOverlayService : Service() {
                         DesktopPrefs.setTaskbarToolbarLengthDp(this@DesktopOverlayService, 0)
                     }
                     10 -> DesktopPrefs.setTaskbarLocked(this@DesktopOverlayService, !locked)
+                    11 -> DesktopPrefs.setTaskbarAutoHide(this@DesktopOverlayService, !autoHide)
+                    12 -> DesktopPrefs.setTouchpadNaturalScroll(this@DesktopOverlayService, !naturalScroll)
                 }
                 true
             }
