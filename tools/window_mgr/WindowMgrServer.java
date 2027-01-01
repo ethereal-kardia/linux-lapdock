@@ -220,11 +220,46 @@ public final class WindowMgrServer {
         if ("POST".equals(method) && "/task/minimize".equals(path)) {
             int taskId = jsonInt(body, "taskId", -1);
             if (taskId < 0) return "{\"ok\":false,\"error\":\"invalid taskId\"}";
+            String homePkg = jsonString(body, "homePackage", "");
+            DisplayState st = inspectDisplay(-1);
+            if (!homePkg.isEmpty()) {
+                int homeIdx = -1;
+                int targetIdx = -1;
+                for (int i = 0; i < st.tasks.size(); i++) {
+                    TaskInfo t = st.tasks.get(i);
+                    if (homeIdx < 0 && homePkg.equals(t.packageName)) {
+                        homeIdx = i;
+                    }
+                    if (targetIdx < 0 && t.taskId == taskId) {
+                        targetIdx = i;
+                    }
+                }
+                if (homeIdx >= 0 && targetIdx >= 0) {
+                    if (targetIdx > homeIdx) {
+                        return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"already_minimized\"}";
+                    }
+                    TaskInfo homeTask = st.tasks.get(homeIdx);
+                    List<Integer> aboveHome = new ArrayList<>();
+                    for (int i = 0; i < homeIdx; i++) {
+                        TaskInfo t = st.tasks.get(i);
+                        if (t.taskId != taskId && t.visible) {
+                            aboveHome.add(t.taskId);
+                        }
+                    }
+                    String homeErr = invokeAtmInt("setFocusedTask", homeTask.taskId);
+                    if (homeErr == null) {
+                        for (int i = aboveHome.size() - 1; i >= 0; i--) {
+                            invokeAtmInt("setFocusedTask", aboveHome.get(i));
+                        }
+                        return "{\"ok\":true,\"taskId\":" + taskId
+                                + ",\"mode\":\"behind_home\",\"homeTaskId\":" + homeTask.taskId + "}";
+                    }
+                }
+            }
             String err = invokeAtmInt("moveTaskToBack", taskId);
             if (err == null) {
                 return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"atm\"}";
             }
-            DisplayState st = inspectDisplay(-1);
             int otherId = -1;
             for (TaskInfo t : st.tasks) {
                 if (t.taskId != taskId && t.visible) {
