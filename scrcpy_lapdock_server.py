@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 import re
 import shlex
@@ -174,6 +176,122 @@ def parse_external_mouse_descriptors(dumpsys_input: str) -> list[str]:
             cur_location = stripped.split(":", 1)[1].strip()
     flush()
     return descriptors
+
+
+_NATURAL_SCROLL_RE = re.compile(
+    r"(<naturalScroll>\s*)(yes|no|true|false|1|0)(\s*</naturalScroll>)",
+    re.IGNORECASE,
+)
+
+
+def read_labwc_natural_scroll(rc_xml_text: str) -> bool:
+    """labwc rc.xml の <naturalScroll> 設定値を真偽値で返す。"""
+    m = _NATURAL_SCROLL_RE.search(rc_xml_text)
+    if not m:
+        return False
+    return m.group(2).strip().lower() in ("yes", "true", "1")
+
+
+def update_labwc_natural_scroll(rc_xml_text: str, enabled: bool) -> str:
+    """labwc rc.xml の <naturalScroll> を yes/no に更新した XML 文字列を返す。"""
+    val = "yes" if enabled else "no"
+    if _NATURAL_SCROLL_RE.search(rc_xml_text):
+        return _NATURAL_SCROLL_RE.sub(rf"\g<1>{val}\g<3>", rc_xml_text, count=1)
+    touchpad_open = re.search(r'<device\s+category="touchpad"\s*>', rc_xml_text)
+    if touchpad_open:
+        pos = touchpad_open.end()
+        return rc_xml_text[:pos] + f"\n      <naturalScroll>{val}</naturalScroll>" + rc_xml_text[pos:]
+    block = (
+        "  <libinput>\n"
+        '    <device category="touchpad">\n'
+        f"      <naturalScroll>{val}</naturalScroll>\n"
+        "    </device>\n"
+        "  </libinput>\n"
+    )
+    if "</labwc_config>" in rc_xml_text:
+        return rc_xml_text.replace("</labwc_config>", block + "</labwc_config>", 1)
+    return rc_xml_text + "\n" + block
+
+
+def apply_labwc_natural_scroll(
+    rc_xml_path: Path,
+    enabled: bool,
+    labwc_proc: Optional[subprocess.Popen[bytes]] = None,
+) -> bool:
+    """rc.xml を更新し、稼働中の labwc へ SIGHUP を送って無停止反映する。"""
+    try:
+        current = rc_xml_path.read_text(encoding="utf-8") if rc_xml_path.exists() else "<labwc_config>\n</labwc_config>\n"
+        updated = update_labwc_natural_scroll(current, enabled)
+        rc_xml_path.parent.mkdir(parents=True, exist_ok=True)
+        rc_xml_path.write_text(updated, encoding="utf-8")
+        if labwc_proc is not None and labwc_proc.poll() is None:
+            labwc_proc.send_signal(signal.SIGHUP)
+        print(f"[scrcpy-lapdock] Updated naturalScroll={'yes' if enabled else 'no'} in {rc_xml_path}", flush=True)
+        return True
+    except OSError as exc:
+        print(f"[scrcpy-lapdock] Failed to update naturalScroll: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+def start_host_settings_server(
+    port: int,
+    rc_xml_path: Path,
+    active_proc_ref: list[Optional[subprocess.Popen[bytes]]],
+) -> Optional[ThreadingHTTPServer]:
+    """Android 側から adb reverse 経由でホスト設定（naturalScroll）を切り替える極小 HTTP サーバー。"""
+    if port <= 0:
+        return None
+    lock = threading.Lock()
+
+    class HostSettingsHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def _send_json(self, code: int, payload: dict[str, object]) -> None:
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path.split("?", 1)[0] != "/host/settings":
+                self._send_json(404, {"ok": False, "error": "not found"})
+                return
+            with lock:
+                text = rc_xml_path.read_text(encoding="utf-8") if rc_xml_path.exists() else ""
+                enabled = read_labwc_natural_scroll(text)
+            self._send_json(200, {"ok": True, "naturalScroll": enabled})
+
+        def do_POST(self) -> None:
+            if self.path.split("?", 1)[0] != "/host/settings":
+                self._send_json(404, {"ok": False, "error": "not found"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(max(0, min(length, 4096))).decode("utf-8")
+                data = json.loads(raw) if raw else {}
+            except Exception:
+                self._send_json(400, {"ok": False, "error": "invalid json"})
+                return
+            if "naturalScroll" not in data or not isinstance(data["naturalScroll"], bool):
+                self._send_json(400, {"ok": False, "error": "naturalScroll boolean required"})
+                return
+            enabled = bool(data["naturalScroll"])
+            with lock:
+                ok = apply_labwc_natural_scroll(rc_xml_path, enabled, active_proc_ref[0])
+            self._send_json(200 if ok else 500, {"ok": ok, "naturalScroll": enabled})
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), HostSettingsHandler)
+    except OSError as exc:
+        print(f"[scrcpy-lapdock] Host settings server bind failed on :{port}: {exc}", file=sys.stderr, flush=True)
+        return None
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    print(f"[scrcpy-lapdock] Host settings API listening on 127.0.0.1:{port}", flush=True)
+    return server
 
 
 def build_labwc_command(
@@ -380,6 +498,8 @@ def run_daemon(args: argparse.Namespace) -> int:
 
     res_override = _parse_resolution_override(args.resolution)
     syncer = InputAssociationSyncer()
+    rc_xml_path = Path(args.labwc_config_dir) / "rc.xml"
+    host_api_server = start_host_settings_server(args.host_api_port, rc_xml_path, active_proc)
 
     print("[scrcpy-lapdock] Daemon started; waiting for ADB device...", flush=True)
     while not stop_all.is_set():
@@ -412,6 +532,14 @@ def run_daemon(args: argparse.Namespace) -> int:
                 wm_dex_ready = True
             else:
                 print(f"[scrcpy-lapdock] window_mgr dex push warning: {wm_push.stderr.strip()}", file=sys.stderr, flush=True)
+
+        if args.host_api_port > 0:
+            rev = _run_cmd(
+                [args.adb_bin, "-s", serial, "reverse", f"tcp:{args.host_api_port}", f"tcp:{args.host_api_port}"],
+                timeout=5.0,
+            )
+            if rev.returncode != 0:
+                print(f"[scrcpy-lapdock] adb reverse warning: {rev.stderr.strip()}", file=sys.stderr, flush=True)
 
         cmd = build_labwc_command(
             scrcpy_bin=args.scrcpy_bin,
@@ -460,6 +588,9 @@ def run_daemon(args: argparse.Namespace) -> int:
             print("[scrcpy-lapdock] Session ended; waiting for next connection...", flush=True)
             stop_all.wait(args.poll_interval)
 
+    if host_api_server is not None:
+        host_api_server.shutdown()
+        host_api_server.server_close()
     return 0
 
 
@@ -472,6 +603,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dex-path", default="/opt/linux-lapdock/input_assoc.dex")
     parser.add_argument("--window-mgr-dex-path", default="/opt/linux-lapdock/window_mgr.dex")
     parser.add_argument("--window-mgr-port", type=int, default=27190)
+    parser.add_argument("--host-api-port", type=int, default=27191)
     parser.add_argument("--keep-vd-system-decorations", action="store_true")
     parser.add_argument("--resolution", default="")
     parser.add_argument("--dpi", type=int, default=240)

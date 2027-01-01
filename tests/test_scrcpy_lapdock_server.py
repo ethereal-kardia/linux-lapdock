@@ -192,3 +192,64 @@ def test_find_connected_typec_power_role_paths(tmp_path: Path) -> None:
     assert srv.find_connected_typec_power_role_paths(tmp_path) == [
         tmp_path / "port1" / "power_role"
     ]
+
+
+def test_read_and_update_natural_scroll_existing_tag() -> None:
+    xml = (
+        "<labwc_config>\n"
+        "  <libinput>\n"
+        '    <device category="touchpad">\n'
+        "      <naturalScroll>no</naturalScroll>\n"
+        "    </device>\n"
+        "  </libinput>\n"
+        "</labwc_config>\n"
+    )
+    assert srv.read_labwc_natural_scroll(xml) is False
+
+    updated_on = srv.update_labwc_natural_scroll(xml, True)
+    assert "<naturalScroll>yes</naturalScroll>" in updated_on
+    assert "<naturalScroll>no</naturalScroll>" not in updated_on
+    assert srv.read_labwc_natural_scroll(updated_on) is True
+
+    updated_off = srv.update_labwc_natural_scroll(updated_on, False)
+    assert "<naturalScroll>no</naturalScroll>" in updated_off
+    assert srv.read_labwc_natural_scroll(updated_off) is False
+
+
+def test_update_natural_scroll_inserts_into_touchpad_device() -> None:
+    xml = (
+        "<labwc_config>\n"
+        "  <libinput>\n"
+        '    <device category="touchpad">\n'
+        "      <tapToClick>yes</tapToClick>\n"
+        "    </device>\n"
+        "  </libinput>\n"
+        "</labwc_config>\n"
+    )
+    assert srv.read_labwc_natural_scroll(xml) is False
+
+    updated = srv.update_labwc_natural_scroll(xml, True)
+    assert '<device category="touchpad">\n      <naturalScroll>yes</naturalScroll>' in updated
+    assert srv.read_labwc_natural_scroll(updated) is True
+
+
+def test_update_natural_scroll_inserts_libinput_block_when_missing() -> None:
+    xml = (
+        "<labwc_config>\n"
+        "  <core>\n"
+        "    <gap>0</gap>\n"
+        "  </core>\n"
+        "</labwc_config>\n"
+    )
+    assert srv.read_labwc_natural_scroll(xml) is False
+
+    updated = srv.update_labwc_natural_scroll(xml, True)
+    assert (
+        "  <libinput>\n"
+        '    <device category="touchpad">\n'
+        "      <naturalScroll>yes</naturalScroll>\n"
+        "    </device>\n"
+        "  </libinput>\n"
+        "</labwc_config>"
+    ) in updated
+    assert srv.read_labwc_natural_scroll(updated) is True
