@@ -322,7 +322,9 @@ public final class WindowMgrServer {
             if (pkg.isEmpty() || did < 0) {
                 return "{\"ok\":false,\"error\":\"invalid packageName or displayId\"}";
             }
-            String resolved = runCmd("cmd", "package", "resolve-activity", "--brief", pkg);
+            String resolved = runCmd("cmd", "package", "resolve-activity", "--brief",
+                    "-a", "android.intent.action.MAIN",
+                    "-c", "android.intent.category.LAUNCHER", pkg);
             String component = "";
             for (String ln : resolved.split("\\r?\\n")) {
                 String tr = ln.trim();
@@ -334,7 +336,10 @@ public final class WindowMgrServer {
             String out;
             if (!component.isEmpty()) {
                 out = runCmd("am", "start", "--display", String.valueOf(did),
-                        "--windowingMode", modeStr, "-n", component);
+                        "--windowingMode", modeStr,
+                        "-a", "android.intent.action.MAIN",
+                        "-c", "android.intent.category.LAUNCHER",
+                        "-n", component);
             } else if (mode == 1) {
                 out = runCmd("am", "start", "--display", String.valueOf(did),
                         "--windowingMode", modeStr, "-a", "android.intent.action.MAIN",
