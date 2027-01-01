@@ -29,6 +29,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -391,16 +392,21 @@ class DesktopOverlayService : Service() {
         tray.addView(showDesktopBtn)
         root.addView(tray)
 
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         val params = WindowManager.LayoutParams(
             if (isBottom) WindowManager.LayoutParams.MATCH_PARENT else barPx,
             if (isBottom) barPx else WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            if (isBottom) baseFlags else (baseFlags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = if (isBottom) (Gravity.BOTTOM or Gravity.START) else (Gravity.START or Gravity.TOP)
+            if (isBottom && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = WindowInsets.Type.ime()
+                fitInsetsSides = WindowInsets.Side.BOTTOM
+                isFitInsetsIgnoringVisibility = false
+            }
         }
 
         if (autoHide) {
