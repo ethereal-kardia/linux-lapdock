@@ -206,4 +206,25 @@ class TitleBarLayoutTest {
             )
         )
     }
+
+    @Test
+    fun dragDrop_maximizedWindow_autoRestoresAndFollowsDropPoint() {
+        val workArea = WorkAreaRect(0, 0, 3840, 2400)
+        val maximizedBounds = WorkAreaRect(0, 48, 3840, 2400)
+        val savedRestore = WorkAreaRect(200, 200, 1400, 1400) // 1200x1200
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 2000,
+            dropY = 400,
+            startBounds = maximizedBounds,
+            dx = 200,
+            dy = 376,
+            workArea = workArea,
+            titleBarHeightPx = 48,
+            restoreBounds = savedRestore,
+        )
+        assertEquals(
+            DragDropOutcome.Move(WorkAreaRect(1400, 424, 2600, 1624)),
+            outcome,
+        )
+    }
 }

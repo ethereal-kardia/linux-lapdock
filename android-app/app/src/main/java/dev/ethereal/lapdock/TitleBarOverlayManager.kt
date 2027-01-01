@@ -66,6 +66,7 @@ object TitleBarDragPlanner {
         workArea: WorkAreaRect,
         titleBarHeightPx: Int,
         edgeThresholdPx: Int = 48,
+        restoreBounds: WorkAreaRect? = null,
     ): DragDropOutcome {
         if (dropX <= workArea.left + edgeThresholdPx) {
             return DragDropOutcome.Snap("LEFT")
@@ -77,9 +78,18 @@ object TitleBarDragPlanner {
             return DragDropOutcome.Snap("MAXIMIZE")
         }
 
-        val w = startBounds.width.coerceAtMost(workArea.width).coerceAtLeast(240)
         val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
         val maxH = (workArea.bottom - safeTop).coerceAtLeast(160)
+        if (isMaximized(startBounds, workArea, titleBarHeightPx)) {
+            val base = restoreBounds ?: computeDefaultRestoreBounds(workArea, titleBarHeightPx)
+            val w = base.width.coerceAtMost(workArea.width).coerceAtLeast(240)
+            val h = base.height.coerceAtMost(maxH).coerceAtLeast(160)
+            val newLeft = (dropX - w / 2).coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
+            val newTop = (dropY + titleBarHeightPx.coerceAtLeast(0) / 2).coerceIn(safeTop, (workArea.bottom - h).coerceAtLeast(safeTop))
+            return DragDropOutcome.Move(WorkAreaRect(newLeft, newTop, newLeft + w, newTop + h))
+        }
+
+        val w = startBounds.width.coerceAtMost(workArea.width).coerceAtLeast(240)
         val h = startBounds.height.coerceAtMost(maxH).coerceAtLeast(160)
 
         val newLeft = (startBounds.left + dx).coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
@@ -286,8 +296,7 @@ class TitleBarOverlayManager(
 
         var downRawX = 0f
         var downRawY = 0f
-        var startBarLeft = rect.left
-        var startBarTop = rect.top
+        var startBarRect = rect
         var startTaskBounds = task.bounds
 
         titleView.setOnTouchListener { _, event ->
@@ -295,8 +304,7 @@ class TitleBarOverlayManager(
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    startBarLeft = entry.lastRect.left
-                    startBarTop = entry.lastRect.top
+                    startBarRect = entry.lastRect
                     startTaskBounds = entry.lastTaskBounds
                     entry.isDragging = false
                     true
@@ -310,21 +318,36 @@ class TitleBarOverlayManager(
                     }
                     if (entry.isDragging) {
                         val previewRect = WorkAreaRect(
-                            left = startBarLeft + dx,
-                            top = startBarTop + dy,
-                            right = startBarLeft + dx + entry.lastRect.width,
-                            bottom = startBarTop + dy + entry.lastRect.height,
+                            left = startBarRect.left + dx,
+                            top = startBarRect.top + dy,
+                            right = startBarRect.left + dx + startBarRect.width,
+                            bottom = startBarRect.top + dy + startBarRect.height,
                         )
                         runCatching { windowManager.updateViewLayout(root, buildLayoutParams(previewRect)) }
+                        entry.lastRect = previewRect
                     }
                     true
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_CANCEL -> {
+                    if (entry.isDragging) {
+                        entry.isDragging = false
+                        runCatching { windowManager.updateViewLayout(root, buildLayoutParams(startBarRect)) }
+                        entry.lastRect = startBarRect
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
                     val dx = (event.rawX - downRawX).toInt()
                     val dy = (event.rawY - downRawY).toInt()
                     if (entry.isDragging) {
                         entry.isDragging = false
+                        val wasMaximized = TitleBarDragPlanner.isMaximized(
+                            startTaskBounds,
+                            entry.lastWorkArea,
+                            entry.lastTitleBarHeightPx,
+                        )
                         val outcome = TitleBarDragPlanner.planDrop(
                             dropX = event.rawX.toInt(),
                             dropY = event.rawY.toInt(),
@@ -333,12 +356,16 @@ class TitleBarOverlayManager(
                             dy = dy,
                             workArea = entry.lastWorkArea,
                             titleBarHeightPx = entry.lastTitleBarHeightPx,
+                            restoreBounds = if (wasMaximized) savedRestoreBounds[task.taskId] else null,
                         )
                         when (outcome) {
                             is DragDropOutcome.Snap -> {
                                 performSnap(task.taskId, entry, outcome.action)
                             }
                             is DragDropOutcome.Move -> {
+                                if (wasMaximized) {
+                                    savedRestoreBounds.remove(task.taskId)
+                                }
                                 ioExecutor.execute {
                                     client.focusTask(task.taskId)
                                     client.resizeTask(task.taskId, outcome.newBounds)
