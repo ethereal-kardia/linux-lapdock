@@ -110,6 +110,11 @@ private fun DesktopSettingsScreen(
     var horizontalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarHorizontalSizeDp(context)) }
     var verticalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarVerticalSizeDp(context)) }
     var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context)) }
+    var toolbarEnabled by remember { mutableStateOf(DesktopPrefs.taskbarToolbarEnabled(context)) }
+    var showToolbarLabels by remember { mutableStateOf(DesktopPrefs.taskbarShowToolbarLabels(context)) }
+    var showTaskLabels by remember { mutableStateOf(DesktopPrefs.taskbarShowTaskLabels(context)) }
+    var toolbarLengthDp by remember { mutableIntStateOf(DesktopPrefs.taskbarToolbarLengthDp(context)) }
+    var taskbarLocked by remember { mutableStateOf(DesktopPrefs.taskbarLocked(context)) }
     var allowOverlayOnSettings by remember { mutableStateOf(DesktopPrefs.allowOverlayOnSettings(context)) }
     var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
     var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
@@ -168,9 +173,13 @@ private fun DesktopSettingsScreen(
                 }
             }
 
-            Text("横バー高さ (下/上, dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Text(
+                text = "横バー高さ (現在: ${horizontalSizeDp}dp / 端ドラッグで 40〜96dp 調整可)",
+                color = Color(0xFF8A97A3),
+                fontSize = 14.sp,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(44, 52, 60).forEach { dp ->
+                listOf(44, 52, 60, 72).forEach { dp ->
                     SelectChip("${dp}dp", horizontalSizeDp == dp, accent) {
                         horizontalSizeDp = dp
                         DesktopPrefs.setTaskbarHorizontalSizeDp(context, dp)
@@ -178,13 +187,89 @@ private fun DesktopSettingsScreen(
                 }
             }
 
-            Text("縦バー幅 (左, dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Text(
+                text = "縦バー幅 (現在: ${verticalSizeDp}dp / 端ドラッグで 44〜280dp・108dp以上でラベル表示)",
+                color = Color(0xFF8A97A3),
+                fontSize = 14.sp,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(56, 64, 72).forEach { dp ->
+                listOf(56, 64, 140, 200).forEach { dp ->
                     SelectChip("${dp}dp", verticalSizeDp == dp, accent) {
                         verticalSizeDp = dp
                         DesktopPrefs.setTaskbarVerticalSizeDp(context, dp)
                     }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("ツールバー (ピン留め) を分離表示", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = toolbarEnabled,
+                    onCheckedChange = {
+                        toolbarEnabled = it
+                        DesktopPrefs.setTaskbarToolbarEnabled(context, it)
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("ツールバーのラベルを表示", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = showToolbarLabels,
+                    onCheckedChange = {
+                        showToolbarLabels = it
+                        DesktopPrefs.setTaskbarShowToolbarLabels(context, it)
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("実行中タスクのラベルを表示", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = showTaskLabels,
+                    onCheckedChange = {
+                        showTaskLabels = it
+                        DesktopPrefs.setTaskbarShowTaskLabels(context, it)
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("タスクバーを固定 (ドラッグ移動・リサイズ無効)", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = taskbarLocked,
+                    onCheckedChange = {
+                        taskbarLocked = it
+                        DesktopPrefs.setTaskbarLocked(context, it)
+                    },
+                )
+            }
+
+            if (toolbarLengthDp > 0) {
+                OutlinedButton(
+                    onClick = {
+                        toolbarLengthDp = 0
+                        DesktopPrefs.setTaskbarToolbarLengthDp(context, 0)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("ツールバー幅 (${toolbarLengthDp}dp) を自動フィットに戻す", color = accent)
                 }
             }
 
