@@ -144,11 +144,40 @@ class DesktopOverlayService : Service() {
         }
     }
 
+    private fun currentTitleBarPx(): Int = if (DesktopPrefs.titleBarEnabled(this)) {
+        dpToPx(DesktopPrefs.titleBarHeightDp(this))
+    } else {
+        0
+    }
+
+    private fun computeCurrentWorkArea(): WorkAreaRect {
+        val pos = DesktopPrefs.taskbarPosition(this)
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
+        val autoHide = DesktopPrefs.taskbarAutoHide(this)
+        return WorkAreaCalculator.compute(
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            position = pos,
+            taskbarSizePx = barPx,
+            autoHide = autoHide,
+        )
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!pollingActive) return
             ioExecutor.execute {
-                val st = client.fetchState(targetDisplayId)
+                val raw = client.fetchState(targetDisplayId)
+                val st = if (raw != null && targetDisplayId > 0 && displayWidth > 0 && displayHeight > 0) {
+                    val expectedWa = computeCurrentWorkArea()
+                    val expectedTb = currentTitleBarPx()
+                    if (raw.workArea != expectedWa || raw.titleBarHeightPx != expectedTb) {
+                        client.postWorkArea(targetDisplayId, expectedWa, expectedTb)
+                    }
+                    raw.copy(workArea = expectedWa, titleBarHeightPx = expectedTb)
+                } else {
+                    raw
+                }
                 mainHandler.post {
                     lastState = st
                     updateTaskbarState(st)
@@ -1080,19 +1109,8 @@ class DesktopOverlayService : Service() {
             menu.add(0, 18, 6, "後ろへ移動 (右/下)")
             menu.add(0, 16, 7, if (isPinned) "ピン留めを外す" else "タスクバーにピン留め")
             setOnMenuItemClickListener { item ->
-                val state = lastState
-                val wa = state?.workArea ?: WorkAreaCalculator.compute(
-                    displayWidth = displayWidth,
-                    displayHeight = displayHeight,
-                    position = DesktopPrefs.taskbarPosition(this@DesktopOverlayService),
-                    taskbarSizePx = dpToPx(DesktopPrefs.taskbarSizeDp(this@DesktopOverlayService)),
-                    autoHide = DesktopPrefs.taskbarAutoHide(this@DesktopOverlayService),
-                )
-                val tbPx = if (DesktopPrefs.titleBarEnabled(this@DesktopOverlayService)) {
-                    dpToPx(DesktopPrefs.titleBarHeightDp(this@DesktopOverlayService))
-                } else {
-                    0
-                }
+                val wa = computeCurrentWorkArea()
+                val tbPx = currentTitleBarPx()
                 val homePkg = DesktopPrefs.resolveActiveHomePackage(this@DesktopOverlayService)
                 when (item.itemId) {
                     10 -> task?.let { t ->
@@ -1310,14 +1328,10 @@ class DesktopOverlayService : Service() {
         if (!activeHomePkg.isNullOrEmpty() && focusedTask.packageName == activeHomePkg) {
             return
         }
-        val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
-            dpToPx(DesktopPrefs.titleBarHeightDp(this))
-        } else {
-            0
-        }
+        val titleBarPx = currentTitleBarPx()
         titleBarManager?.snapTaskByKeyboard(
             task = focusedTask,
-            workArea = state.workArea,
+            workArea = computeCurrentWorkArea(),
             titleBarHeightPx = titleBarPx,
             action = action,
             homePackage = activeHomePkg,
