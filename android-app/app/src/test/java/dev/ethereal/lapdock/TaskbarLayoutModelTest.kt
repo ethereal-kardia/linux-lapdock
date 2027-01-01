@@ -131,8 +131,9 @@ class TaskbarLayoutModelTest {
     }
 
     @Test
-    fun shouldRenderLabel_verticalBar_belowMinWidth_isFalse() {
-        assertEquals(false, TaskbarLayoutModel.shouldRenderLabel(true, TaskbarPosition.LEFT, 107))
+    fun shouldRenderLabel_verticalBar_narrowWidth_stillTrueWhenPrefOn() {
+        assertEquals(true, TaskbarLayoutModel.shouldRenderLabel(true, TaskbarPosition.LEFT, 44))
+        assertEquals(true, TaskbarLayoutModel.shouldRenderLabel(true, TaskbarPosition.LEFT, 107))
     }
 
     @Test

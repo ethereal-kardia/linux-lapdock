@@ -29,14 +29,7 @@ object TaskbarLayoutModel {
         showLabelPref: Boolean,
         position: TaskbarPosition,
         barSizeDp: Int,
-    ): Boolean {
-        if (!showLabelPref) return false
-        return if (position == TaskbarPosition.LEFT) {
-            barSizeDp >= VERTICAL_LABEL_MIN_WIDTH_DP
-        } else {
-            true
-        }
-    }
+    ): Boolean = showLabelPref
 
     fun <T> partitionToolbarItems(
         items: List<T>,

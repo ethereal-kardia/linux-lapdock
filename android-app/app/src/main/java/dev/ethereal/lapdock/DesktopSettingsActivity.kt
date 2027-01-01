@@ -189,7 +189,7 @@ private fun DesktopSettingsScreen(
             }
 
             Text(
-                text = "縦バー幅 (現在: ${verticalSizeDp}dp / 端ドラッグで 44〜280dp・108dp以上でラベル表示)",
+                text = "縦バー幅 (現在: ${verticalSizeDp}dp / 端ドラッグで 44〜280dp 調整可)",
                 color = Color(0xFF8A97A3),
                 fontSize = 14.sp,
             )
