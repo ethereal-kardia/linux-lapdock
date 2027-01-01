@@ -232,7 +232,6 @@ class MainActivity : ComponentActivity() {
             it.copy(
                 aoaDetected = accessory != null,
                 localAddresses = listLocalIpv4Addresses(),
-                usbTethering = detectUsbTethering(),
             )
         }
     }
@@ -293,15 +292,6 @@ private fun MainScreen(
             card = card,
             accent = accent,
         )
-
-        if (!state.aoaDetected && !state.aoaConnected) {
-            UsbTetheringCard(
-                status = state.usbTethering,
-                card = card,
-                accent = accent,
-                onOpenSettings = { openTetheringSettings(context) },
-            )
-        }
 
         Button(
             onClick = { if (state.isStreaming) onStop() else onStart() },
@@ -510,7 +500,7 @@ private fun UsbAoaCard(
     accent: Color,
 ) {
     val statusText = when {
-        connected -> "USB AOA 直結: 配信中 (テザリング不要)"
+        connected -> "USB AOA 直結: 配信中"
         detected -> "USB AOA 直結: 検出済み (配信開始で接続)"
         else -> "USB AOA 直結: 未接続"
     }
@@ -545,56 +535,6 @@ private fun UsbAoaCard(
                 color = Color(0xFF8A97A3),
                 fontSize = 13.sp,
             )
-        }
-    }
-}
-
-@Composable
-private fun UsbTetheringCard(
-    status: UsbTetheringStatus,
-    card: Color,
-    accent: Color,
-    onOpenSettings: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(card, RoundedCornerShape(12.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = if (status.active) "USBテザリング: ON" else "USBテザリング: OFF",
-            color = if (status.active) accent else Color(0xFFE0A860),
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (status.active) {
-            Text(
-                text = "${status.interfaceName} (${status.ipAddress})",
-                color = Color(0xFF8A97A3),
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            OutlinedButton(onClick = onOpenSettings) {
-                Text("テザリング設定を開く", color = accent)
-            }
-        } else {
-            Text(
-                text = "tpg1 に映すには USBテザリングを ON にしてください",
-                color = Color(0xFF8A97A3),
-                fontSize = 13.sp,
-            )
-            Button(
-                onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFD98A3C),
-                    contentColor = Color.White,
-                ),
-            ) {
-                Text("USBテザリング設定を開く", fontWeight = FontWeight.Bold)
-            }
         }
     }
 }

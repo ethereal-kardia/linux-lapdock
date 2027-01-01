@@ -10,7 +10,7 @@ usage() {
 使い方: standby_ui.sh [オプション]
 
 GUI なし環境の tty1 に Lapdock 待機ダッシュボード
-(Bluetooth HID / USB テザリング / 映像 / バッテリー / ネットワーク) を
+(ADB 接続 / scrcpy サービス / バッテリー / ネットワーク) を
 リアルタイム表示します。
 
 オプション:
@@ -78,45 +78,39 @@ if [ -f "$CONFIG_PATH" ]; then
 fi
 
 # 未設定項目のデフォルト値補完
-BT_DEVICE_NAME="${BT_DEVICE_NAME:-Linux Lapdock}"
-USB_IFACE_PATTERN="${USB_IFACE_PATTERN:-^(usb[0-9]+|enx[0-9a-f]+|enp.*u.*)$}"
+BT_DEVICE_NAME="${BT_DEVICE_NAME:-EtherealLapdock}"
 POLL_INTERVAL="${POLL_INTERVAL:-2}"
 
 # --- 状態取得 (コマンド/ファイル不在でも安全に N/A 等を返す) ---
 
-# Bluetooth HID: サービス状態と接続済みデバイス名
-get_bt_hid_state() {
-    local state devices
-    state="$(systemctl is-active linux-lapdock-hid.service 2>/dev/null || echo "inactive")"
-    # 失敗時に is-active 標準出力と echo が重なるため先頭行のみ採用
-    state="${state%%$'\n'*}"
-    devices="$(bluetoothctl devices Connected 2>/dev/null | awk '{$1=""; $2=""; sub(/^  /,""); print}' | paste -sd ', ' -)"
-    [ -n "$devices" ] || devices="Waiting for phone..."
-    printf '%s (%s)' "$state" "$devices"
-}
-
-# USB テザリング: パターン一致 IF の IPv4 を持つものを 1 つ返す
-get_usb_tethering() {
-    local path name ip
-    for path in /sys/class/net/*; do
-        [ -e "$path" ] || continue
-        name="${path##*/}"
-        [[ "$name" =~ $USB_IFACE_PATTERN ]] || continue
-        ip="$(ip -4 -o addr show dev "$name" scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')"
-        if [ -n "$ip" ]; then
-            printf '%s:%s' "$name" "$ip"
-            return 0
-        fi
-    done
-    printf 'Not connected'
-}
-
-# 映像ストリーム: mpv プロセスの生存で判定
-get_video_stream() {
-    if pgrep -x mpv >/dev/null 2>&1; then
-        printf 'PLAYING (DRM/KMS fullscreen)'
+# ADB 接続状態
+get_adb_device() {
+    local adb_bin devices
+    if [ -x /usr/local/opt/scrcpy/adb ]; then
+        adb_bin="/usr/local/opt/scrcpy/adb"
+    elif command -v adb >/dev/null 2>&1; then
+        adb_bin="adb"
     else
-        printf 'Waiting for stream...'
+        printf 'adb not found'
+        return 0
+    fi
+    devices="$("$adb_bin" devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' | paste -sd ', ' -)"
+    if [ -n "$devices" ]; then
+        printf 'Connected (%s)' "$devices"
+    else
+        printf 'Waiting for USB-C (ADB)...'
+    fi
+}
+
+# scrcpy + labwc サービス状態
+get_scrcpy_state() {
+    local state
+    state="$(systemctl is-active linux-lapdock-scrcpy.service 2>/dev/null || echo "inactive")"
+    state="${state%%$'\n'*}"
+    if pgrep -x scrcpy >/dev/null 2>&1; then
+        printf '%s (RUNNING)' "$state"
+    else
+        printf '%s (Standby)' "$state"
     fi
 }
 
@@ -153,26 +147,23 @@ get_tailscale_ip() {
 
 # --- 画面描画 ---
 render_screen() {
-    local bt usb video battery lan ts now
+    local adb_dev scrcpy_st battery lan ts now
     if [ "$ONCE_MODE" -eq 0 ]; then
         printf '\033[H\033[2J'
     fi
-    bt="$(get_bt_hid_state)"
-    usb="$(get_usb_tethering)"
-    video="$(get_video_stream)"
+    adb_dev="$(get_adb_device)"
+    scrcpy_st="$(get_scrcpy_state)"
     battery="$(get_battery)"
     lan="$(get_lan_ips)"
     ts="$(get_tailscale_ip)"
     now="$(date '+%Y-%m-%d %H:%M:%S')"
     cat <<EOF
 ================================================================
-                 LINUX LAPDOCK  [ STANDBY ]
+                 ETHEREAL LAPDOCK  [ STANDBY ]
 ================================================================
 
-  Device Name   : $BT_DEVICE_NAME
-  Bluetooth HID : $bt
-  USB Tethering : $usb
-  Video Stream  : $video
+  ADB Device    : $adb_dev
+  Lapdock Svc   : $scrcpy_st
 
   Battery       : $battery
   Network       : $lan
@@ -180,9 +171,9 @@ render_screen() {
   Time          : $now
 
 ----------------------------------------------------------------
-  [1] Connect phone via USB-C & turn ON USB Tethering
-  [2] Start screen stream (port 8080) -> Auto fullscreen
-  [Keys] RightCtrl+Esc: Toggle HID | Alt+F2: Login Console
+  [1] Connect phone via USB-C (USB Debugging ON)
+  [2] Independent Desktop starts automatically (No tethering needed)
+  [Keys] Win+Arrows: Snap | Win+Tab: Recents | Alt+F2: Login Console
 ================================================================
 EOF
 }

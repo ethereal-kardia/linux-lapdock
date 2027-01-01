@@ -1,38 +1,36 @@
-# linux-lapdock
+# linux-lapdock (EtherealLapdock)
 
-ThinkPad (Ubuntu ベアメタル、例: ThinkPad P1 Gen 4 / tpg1) を、**追加ハードウェアなし・adb なし・スマホ側非 root** で Android スマホ（Galaxy S24 FE 等）のソフト Lapdock にするツールセットです。
+ThinkPad (Ubuntu ベアメタル、例: ThinkPad P1 Gen 4 / tpg1) を、**USB-C ケーブル 1 本（USB デバッグ / ADB・USB テザリング不要・スマホ側非 root）** で Android スマホ（Galaxy S24 FE 等）の独立デスクトップ Lapdock にするツールセットです。
 
-- 映像: スマホの画面を Ubuntu 上でフルスクリーン表示（`mpv`）
-- 入力: Ubuntu 内蔵キーボード & TrackPoint をスマホへ Bluetooth HID として送信
-- ネットワーク: Ubuntu 側の Wi-Fi 接続はそのまま維持（スマホとの通信はローカルのみ）
+- **映像**: `scrcpy --new-display` により独立仮想ディスプレイを生成し、`labwc` 上でフルスクリーン表示
+- **入力**: `scrcpy` UHID（内蔵キーボード & TrackPoint / タッチパッド）および外部 Bluetooth マウスの仮想ディスプレイ自動紐付け
+- **デスクトップ UI**: Android アプリ `EtherealLapdock`（`DesktopOverlayService`）と `WindowMgrServer` によるタスクバー・タイトルバー・Recents・`Win+矢印` スナップ
 
 ## アーキテクチャ
 
 ```mermaid
 flowchart LR
-    P[スマホ<br/>Galaxy S24 FE 等] -->|USB-C テザリング<br/>RNDIS/NCM| U[Ubuntu ThinkPad<br/>linux-lapdock]
-    U -->|usb_video_watcher.sh<br/>+ mpv| V[映像フルスクリーン表示]
-    K[内蔵キーボード /<br/>TrackPoint evdev] --> B[bt_hid_server.py<br/>BlueZ L2CAP PSM 17/19]
-    B -->|標準 Bluetooth HID<br/>複合機器| P
-    W[Ubuntu Wi-Fi] -->|インターネット| I[インターネット]
+    P[スマホ<br/>Galaxy S24 FE 等] <-->|USB-C (ADB)<br/>映像 + UHID入力 + WindowMgr| U[Ubuntu ThinkPad<br/>scrcpy_lapdock_server.py]
+    U -->|labwc + scrcpy<br/>--new-display| V[独立デスクトップ<br/>フルスクリーン表示]
+    U -->|InputAssocHelper| M[外部マウス<br/>仮想ディスプレイ自動紐付け]
+    P -->|DesktopOverlayService| D[タスクバー / タイトルバー /<br/>Recents / スナップ]
 ```
 
-- **映像**: スマホ → USB-C テザリング (RNDIS/NCM)。`ipv4.never-default yes` を適用し、映像専用の有線 LAN 化する。Ubuntu 側で `usb_video_watcher.sh` が IF を監視し、`mpv` を自動起動/停止する。
-- **入力**: Ubuntu 内蔵キーボード & TrackPoint (`evdev`) を grab し、`bt_hid_server.py` が BlueZ 経由で Bluetooth HID（L2CAP PSM 17/19、標準 HID 複合機器として認識）としてスマホへ送信する。
-- **インターネット**: Ubuntu 側の Wi-Fi 接続をそのまま維持。スマホ経由のルートはインターフェース ローカルのみ。
+- **USB 接続のみ（USB テザリング不要）**: USB-C ケーブルを接続するだけで `linux-lapdock-scrcpy.service` が ADB 端末を自動検出し、独立仮想ディスプレイとデスクトップ UI を立ち上げます。
+- **ウィンドウ管理**: `WindowMgrServer`（ポート 27190）と `DesktopOverlayService` が連携し、タスクバー（上下左右配置）・タイトルバードラッグ/最大化/最小化・Recents パネル・`labwc` 直結の `Win+矢印` / `Win+Tab` ショートカットを提供します。
+- **給電保護**: USB-C PD が非給電状態になった場合は `power_role=source` の自動復旧を試みます。
 
-## ファイル構成
+## 主なファイル構成
 
 | ファイル | 説明 |
 | --- | --- |
-| `hid_codec.py` | BlueZ HID SDP レコード生成、6KRO Keyboard / Mouse HID レポートエンコーダ |
-| `bt_hid_server.py` | evdev 入力を grab して Bluetooth HID 送信する常駐サーバー（`RightCtrl+Esc` 脱出トグル） |
-| `usb_video_watcher.sh` | USB テザリング IF 監視・`never-default` 自動設定・`mpv` 自動起動/停止 |
-| `install.sh` | Ubuntu 向けワンコマンドインストーラ（`--dry-run`, `--uninstall` 対応） |
-| `lapdock.conf.example` | `/etc/lapdock.conf` 用設定テンプレート |
-| `tests/test_hid_codec.py` | `hid_codec.py` 単体テスト (JIS キー対応含む 27 tests) |
-| `tests/test_bt_hid_server.py` | `bt_hid_server.py` 制御チャネル・脱出トグル・感度テスト (6 tests) |
-| `tests/test_scripts.py` | `usb_video_watcher.sh` / `install.sh` 検証テスト (5 tests) |
+| `scrcpy_lapdock_server.py` | 常駐型 `scrcpy` + `labwc` 独立デスクトップ＆外部マウス自動紐付け・PD 復旧サーバー |
+| `config/labwc/rc.xml` | `labwc` キーバインド設定（`Win+矢印` スナップ、`Win+Tab` Recents 等） |
+| `tools/lapdock-snap-key.sh` | `labwc` からのキーイベントを `DesktopOverlayService` へ転送するブリッジ |
+| `tools/window_mgr/` | Android 側ウィンドウ操作サーバー `WindowMgrServer` |
+| `android-app/` | Android コンパニオンアプリ `EtherealLapdock`（タスクバー・タイトルバー・設定 UI） |
+| `standby_ui.sh` | tty1 待機ダッシュボード (`linux-lapdock-standby.service`) |
+| `install.sh` | Ubuntu 向けインストーラ（`--dry-run`, `--uninstall` 対応） |
 
 ## セットアップ手順 (Ubuntu 側)
 
@@ -42,27 +40,23 @@ cd linux-lapdock
 sudo ./install.sh
 ```
 
-一般ユーザーで映像ウォッチャーを有効化:
+サービス確認:
 
 ```bash
-systemctl --user daemon-reload
-systemctl --user enable --now linux-lapdock-video.service
+systemctl status linux-lapdock-scrcpy.service
+systemctl status linux-lapdock-standby.service
 ```
-
-設定カスタマイズ: `/etc/lapdock.conf` を編集（`VIDEO_URL_TEMPLATE`, `VIEWER_CMD` 等）。
 
 ## スマホ側の準備と使い方
 
-1. Bluetooth 設定で `Linux Lapdock` とペアリング（初回ペアリングで見つからない場合は `sudo python3 /opt/linux-lapdock/bt_hid_server.py --discoverable` または `bluetoothctl discoverable on`）
-2. USB-C ケーブルで接続し、USB テザリングを ON
-3. スマホ側で画面ミラーリング/配信アプリ（例: ScreenStream 等の HTTP MJPEG / RTSP 配信）を起動すると、Ubuntu 側で自動フルスクリーン表示
-4. 脱出ホットキー: `RightCtrl + Esc` でローカル Ubuntu 操作とスマホ操作をトグル切替
+1. スマホ側で **USB デバッグ (ADB)** を ON にし、Android アプリ `EtherealLapdock` をインストール
+2. ThinkPad とスマホを USB-C ケーブルで接続（初回のみ USB デバッグを許可）
+3. 自動で独立デスクトップ（仮想ディスプレイ + タスクバー + タイトルバー）がフルスクリーン表示されます
+4. 主なショートカット: `Win+←/→/↑/↓`（スナップ・最大化・最小化）、`Win+Tab`（Recents パネル）
 
 ## 動作確認・テスト
 
 ```bash
-python3 -m unittest discover -s tests -v   # 単体テスト
-./usb_video_watcher.sh --check             # ドライランチェック
+python3 -m unittest discover -s tests -v   # Python 単体テスト
 ./install.sh --dry-run                     # インストーラの Dry Run
-python3 bt_hid_server.py --list-devices    # BlueZ デバイス一覧
 ```
