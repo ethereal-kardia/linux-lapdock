@@ -25,6 +25,7 @@ object DesktopPrefs {
     private const val KEY_ALLOW_OVERLAY_ON_SETTINGS = "allow_overlay_on_settings"
     private const val KEY_TITLE_BAR_ENABLED = "title_bar_enabled"
     private const val KEY_TITLE_BAR_HEIGHT_DP = "title_bar_height_dp"
+    private const val KEY_TITLE_BAR_BUTTONS = "title_bar_buttons"
     private const val KEY_PINNED_PACKAGES = "pinned_packages"
     private const val KEY_HOME_APP_MODE = "home_app_mode"
     private const val KEY_CUSTOM_HOME_PACKAGE = "custom_home_package"
@@ -109,6 +110,14 @@ object DesktopPrefs {
 
     fun setTitleBarHeightDp(context: Context, dp: Int) {
         prefs(context).edit().putInt(KEY_TITLE_BAR_HEIGHT_DP, dp.coerceIn(24, 48)).apply()
+        notifyChanged(context)
+    }
+
+    fun titleBarButtons(context: Context): List<TitleBarButton> =
+        TitleBarButtonConfig.parse(prefs(context).getString(KEY_TITLE_BAR_BUTTONS, null))
+
+    fun setTitleBarButtons(context: Context, buttons: List<TitleBarButton>) {
+        prefs(context).edit().putString(KEY_TITLE_BAR_BUTTONS, TitleBarButtonConfig.serialize(buttons)).apply()
         notifyChanged(context)
     }
 

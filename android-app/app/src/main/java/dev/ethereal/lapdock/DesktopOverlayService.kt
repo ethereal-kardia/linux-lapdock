@@ -120,6 +120,16 @@ class DesktopOverlayService : Service() {
             if (intent?.action != DesktopPrefs.ACTION_PREFS_CHANGED) return
             mainHandler.post {
                 rebuildTaskbar()
+                titleBarManager?.invalidateBars()
+                lastState?.let { st ->
+                    val enabled = DesktopPrefs.titleBarEnabled(this@DesktopOverlayService)
+                    val titleBarPx = if (enabled) {
+                        dpToPx(DesktopPrefs.titleBarHeightDp(this@DesktopOverlayService))
+                    } else {
+                        0
+                    }
+                    titleBarManager?.update(st, enabled, titleBarPx)
+                }
                 ensureHomeAppFullscreen(force = false)
             }
         }

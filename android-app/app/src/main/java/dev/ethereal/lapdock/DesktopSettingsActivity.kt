@@ -113,6 +113,7 @@ private fun DesktopSettingsScreen(
     var allowOverlayOnSettings by remember { mutableStateOf(DesktopPrefs.allowOverlayOnSettings(context)) }
     var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
     var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
+    var titleBarButtons by remember { mutableStateOf(DesktopPrefs.titleBarButtons(context)) }
     var homeMode by remember { mutableStateOf(DesktopPrefs.homeAppMode(context)) }
     var customHomePkg by remember { mutableStateOf(DesktopPrefs.customHomePackage(context)) }
     val installedHomes = remember { DesktopPrefs.listInstalledHomeApps(context) }
@@ -301,6 +302,14 @@ private fun DesktopSettingsScreen(
                     }
                 }
             }
+            TitleBarButtonSettingsSection(
+                buttons = titleBarButtons,
+                accent = accent,
+                onButtonsChange = { updated ->
+                    titleBarButtons = updated
+                    DesktopPrefs.setTitleBarButtons(context, updated)
+                },
+            )
         }
 
         Column(

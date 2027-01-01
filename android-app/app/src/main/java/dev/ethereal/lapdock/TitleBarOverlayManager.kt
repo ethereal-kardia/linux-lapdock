@@ -343,11 +343,15 @@ class TitleBarOverlayManager(
         }
     }
 
-    fun clear() {
+    fun invalidateBars() {
         for (entry in entries.values) {
             runCatching { windowManager.removeView(entry.view) }
         }
         entries.clear()
+    }
+
+    fun clear() {
+        invalidateBars()
         savedRestoreBounds.clear()
     }
 
@@ -642,38 +646,43 @@ class TitleBarOverlayManager(
 
         val btnColor = Color.parseColor("#CBD5DF")
         val quarterBtnColor = Color.parseColor("#9FB8CC")
-        addBtn("◧", btnColor, widthDp = 24) {
-            performSnap(task.taskId, entry, "LEFT")
-        }
-        addBtn("◨", btnColor, widthDp = 24) {
-            performSnap(task.taskId, entry, "RIGHT")
-        }
-        addBtn("◰", quarterBtnColor, widthDp = 24) {
-            performSnap(task.taskId, entry, "TOP_LEFT")
-        }
-        addBtn("◱", quarterBtnColor, widthDp = 24) {
-            performSnap(task.taskId, entry, "BOTTOM_LEFT")
-        }
-        addBtn("◳", quarterBtnColor, widthDp = 24) {
-            performSnap(task.taskId, entry, "TOP_RIGHT")
-        }
-        addBtn("◲", quarterBtnColor, widthDp = 24) {
-            performSnap(task.taskId, entry, "BOTTOM_RIGHT")
-        }
-        addBtn("—", btnColor) {
-            val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
-            ioExecutor.execute { client.minimizeTask(task.taskId, homePkg) }
-        }
-        addBtn("□", btnColor) {
-            val isMax = TitleBarDragPlanner.isMaximized(
-                entry.lastTaskBounds,
-                entry.lastWorkArea,
-                entry.lastTitleBarHeightPx,
-            )
-            performSnap(task.taskId, entry, if (isMax) "RESTORE" else "MAXIMIZE")
-        }
-        addBtn("✕", Color.parseColor("#F08080")) {
-            ioExecutor.execute { client.closeTask(task.taskId) }
+        val closeBtnColor = Color.parseColor("#F08080")
+        for (button in DesktopPrefs.titleBarButtons(serviceContext)) {
+            when (button) {
+                TitleBarButton.SNAP_LEFT -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                    performSnap(task.taskId, entry, "LEFT")
+                }
+                TitleBarButton.SNAP_RIGHT -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                    performSnap(task.taskId, entry, "RIGHT")
+                }
+                TitleBarButton.SNAP_TOP_LEFT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                    performSnap(task.taskId, entry, "TOP_LEFT")
+                }
+                TitleBarButton.SNAP_BOTTOM_LEFT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                    performSnap(task.taskId, entry, "BOTTOM_LEFT")
+                }
+                TitleBarButton.SNAP_TOP_RIGHT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                    performSnap(task.taskId, entry, "TOP_RIGHT")
+                }
+                TitleBarButton.SNAP_BOTTOM_RIGHT -> addBtn(button.symbol, quarterBtnColor, widthDp = button.defaultWidthDp) {
+                    performSnap(task.taskId, entry, "BOTTOM_RIGHT")
+                }
+                TitleBarButton.MINIMIZE -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                    val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
+                    ioExecutor.execute { client.minimizeTask(task.taskId, homePkg) }
+                }
+                TitleBarButton.MAXIMIZE -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                    val isMax = TitleBarDragPlanner.isMaximized(
+                        entry.lastTaskBounds,
+                        entry.lastWorkArea,
+                        entry.lastTitleBarHeightPx,
+                    )
+                    performSnap(task.taskId, entry, if (isMax) "RESTORE" else "MAXIMIZE")
+                }
+                TitleBarButton.CLOSE -> addBtn(button.symbol, closeBtnColor, widthDp = button.defaultWidthDp) {
+                    ioExecutor.execute { client.closeTask(task.taskId) }
+                }
+            }
         }
 
         applyFocusStyle(root, titleView, task.focused)
