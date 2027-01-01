@@ -73,7 +73,7 @@ class DesktopOverlayService : Service() {
     private var displayWidth: Int = 3840
     private var displayHeight: Int = 2400
 
-    private var taskbarRoot: LinearLayout? = null
+    private var taskbarRoot: ViewGroup? = null
     private var autoHideTriggerView: View? = null
     private var appContainer: LinearLayout? = null
     private var toolbarContainer: LinearLayout? = null
@@ -376,10 +376,6 @@ class DesktopOverlayService : Service() {
             dpToPx = ::dpToPx,
         )
         separator.visibility = if (toolbarEnabledNow) View.VISIBLE else View.GONE
-        separator.setOnLongClickListener {
-            showTaskbarContextMenu(it)
-            true
-        }
         separator.setOnGenericMotionListener { v, event ->
             if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
                 event.actionButton == MotionEvent.BUTTON_SECONDARY
@@ -390,6 +386,7 @@ class DesktopOverlayService : Service() {
                 false
             }
         }
+        attachSeparatorDragListener(separator, toolbarBar, isHorizontal)
         root.addView(separator)
         toolbarSeparatorView = separator
 
@@ -499,9 +496,43 @@ class DesktopOverlayService : Service() {
         }
         taskbarLayoutParams = params
 
+        val frameRoot = FrameLayout(ctx).apply {
+            addView(
+                root,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+
+        val edgeHandlePx = dpToPx(6)
+        val edgeHandle = View(ctx).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val edgeHandleParams = when (pos) {
+            TaskbarPosition.BOTTOM -> FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                edgeHandlePx,
+                Gravity.TOP,
+            )
+            TaskbarPosition.TOP -> FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                edgeHandlePx,
+                Gravity.BOTTOM,
+            )
+            TaskbarPosition.LEFT -> FrameLayout.LayoutParams(
+                edgeHandlePx,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.END,
+            )
+        }
+        attachEdgeResizeListener(edgeHandle, frameRoot, params, wm, pos)
+        frameRoot.addView(edgeHandle, edgeHandleParams)
+
         if (autoHide) {
-            root.visibility = View.GONE
-            root.setOnHoverListener { _, event ->
+            frameRoot.visibility = View.GONE
+            frameRoot.setOnHoverListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                         mainHandler.removeCallbacks(autoHideCollapseRunnable)
@@ -515,8 +546,8 @@ class DesktopOverlayService : Service() {
         }
 
         runCatching {
-            wm.addView(root, params)
-            taskbarRoot = root
+            wm.addView(frameRoot, params)
+            taskbarRoot = frameRoot
             updateTaskbarState(lastState)
         }
 
@@ -576,6 +607,161 @@ class DesktopOverlayService : Service() {
         if (!DesktopPrefs.taskbarAutoHide(this)) return
         mainHandler.removeCallbacks(autoHideCollapseRunnable)
         mainHandler.postDelayed(autoHideCollapseRunnable, 2500L)
+    }
+
+    private fun attachEdgeResizeListener(
+        edgeHandle: View,
+        frameRoot: FrameLayout,
+        params: WindowManager.LayoutParams,
+        wm: WindowManager,
+        pos: TaskbarPosition,
+    ) {
+        val density = displayCtx?.resources?.displayMetrics?.density ?: resources.displayMetrics.density
+        var startCoord = 0f
+        var startSizeDp = DesktopPrefs.taskbarSizeDp(this, pos)
+        var liveSizeDp = startSizeDp
+        var resizing = false
+
+        edgeHandle.setOnTouchListener { v, event ->
+            if (DesktopPrefs.taskbarLocked(this)) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startCoord = if (pos == TaskbarPosition.LEFT) event.rawX else event.rawY
+                    startSizeDp = DesktopPrefs.taskbarSizeDp(this, pos)
+                    liveSizeDp = startSizeDp
+                    resizing = true
+                    isDraggingTaskbar = true
+                    v.setBackgroundColor(Color.argb(120, 63, 184, 201))
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!resizing) return@setOnTouchListener false
+                    val current = if (pos == TaskbarPosition.LEFT) event.rawX else event.rawY
+                    val deltaPx = (current - startCoord).toInt()
+                    val nextDp = TaskbarLayoutModel.computeResizedBarDp(pos, startSizeDp, deltaPx, density)
+                    if (nextDp != liveSizeDp) {
+                        liveSizeDp = nextDp
+                        val nextPx = dpToPx(liveSizeDp)
+                        if (pos == TaskbarPosition.LEFT) {
+                            params.width = nextPx
+                        } else {
+                            params.height = nextPx
+                        }
+                        runCatching { wm.updateViewLayout(frameRoot, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!resizing) return@setOnTouchListener false
+                    resizing = false
+                    isDraggingTaskbar = false
+                    v.setBackgroundColor(Color.TRANSPARENT)
+                    if (liveSizeDp != startSizeDp) {
+                        DesktopPrefs.setTaskbarSizeDp(this, liveSizeDp)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun attachSeparatorDragListener(
+        separator: View,
+        toolbarBar: LinearLayout,
+        isHorizontal: Boolean,
+    ) {
+        val density = displayCtx?.resources?.displayMetrics?.density ?: resources.displayMetrics.density
+        val touchSlop = android.view.ViewConfiguration.get(separator.context).scaledTouchSlop.coerceAtLeast(8)
+        val longPressTimeout = android.view.ViewConfiguration.getLongPressTimeout().toLong()
+        var startCoord = 0f
+        var startLengthPx = 0
+        var liveLengthDp = 0
+        var dragging = false
+        var longPressed = false
+        var lastTapMs = 0L
+
+        val longPressRunnable = Runnable {
+            if (!dragging) {
+                longPressed = true
+                showTaskbarContextMenu(separator)
+            }
+        }
+
+        separator.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (event.buttonState and MotionEvent.BUTTON_SECONDARY != 0) {
+                        showTaskbarContextMenu(v)
+                        return@setOnTouchListener true
+                    }
+                    startCoord = if (isHorizontal) event.rawX else event.rawY
+                    startLengthPx = if (isHorizontal) toolbarBar.width else toolbarBar.height
+                    liveLengthDp = (startLengthPx / density).toInt()
+                    dragging = false
+                    longPressed = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    mainHandler.postDelayed(longPressRunnable, longPressTimeout)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (longPressed || DesktopPrefs.taskbarLocked(this)) return@setOnTouchListener true
+                    val current = if (isHorizontal) event.rawX else event.rawY
+                    val deltaPx = (current - startCoord).toInt()
+                    if (!dragging && kotlin.math.abs(deltaPx) > touchSlop) {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        dragging = true
+                        isDraggingTaskbar = true
+                        v.setBackgroundColor(Color.argb(90, 63, 184, 201))
+                    }
+                    if (dragging) {
+                        val rawDp = ((startLengthPx + deltaPx) / density).toInt()
+                            .coerceAtLeast(TaskbarLayoutModel.MIN_MANUAL_TOOLBAR_LENGTH_DP)
+                        val clampedDp = TaskbarLayoutModel.clampToolbarLengthDp(rawDp)
+                        if (clampedDp != liveLengthDp) {
+                            liveLengthDp = clampedDp
+                            val lp = toolbarBar.layoutParams
+                            if (isHorizontal) {
+                                lp.width = dpToPx(liveLengthDp)
+                            } else {
+                                lp.height = dpToPx(liveLengthDp)
+                            }
+                            toolbarBar.layoutParams = lp
+                            toolbarBar.requestLayout()
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (dragging) {
+                        dragging = false
+                        isDraggingTaskbar = false
+                        v.setBackgroundColor(Color.TRANSPARENT)
+                        DesktopPrefs.setTaskbarToolbarLengthDp(this, liveLengthDp)
+                    } else if (!longPressed && !DesktopPrefs.taskbarLocked(this)) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapMs <= 350L) {
+                            lastTapMs = 0L
+                            DesktopPrefs.setTaskbarToolbarLengthDp(this, 0)
+                        } else {
+                            lastTapMs = now
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (dragging) {
+                        dragging = false
+                        isDraggingTaskbar = false
+                        v.setBackgroundColor(Color.TRANSPARENT)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun removeAutoHideTrigger() {
@@ -646,7 +832,8 @@ class DesktopOverlayService : Service() {
                     dpToPx(32),
                 )
                 lastToolbarVisiblePackages = partition.visible
-                partition.visible.forEach { pkg ->
+                val visibleCount = partition.visible.size
+                partition.visible.forEachIndexed { idx, pkg ->
                     val task = runningByPkg[pkg]
                     val item = TaskbarUiHelper.createTaskbarItemView(
                         ctx = ctx,
@@ -660,28 +847,30 @@ class DesktopOverlayService : Service() {
                         dpToPx = ::dpToPx,
                         pillDrawable = ::pillDrawable,
                     )
-                    item.setOnClickListener {
-                        removeStartMenu()
-                        ioExecutor.execute {
-                            val runningTask = runningByPkg[pkg]
-                            if (runningTask != null) client.focusTask(runningTask.taskId)
-                            else client.launchApp(pkg, targetDisplayId)
-                        }
-                    }
-                    item.setOnLongClickListener {
-                        showAppItemContextMenu(it, pkg, runningByPkg[pkg], isToolbarItem = true)
-                        true
-                    }
-                    item.setOnGenericMotionListener { v, event ->
-                        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
-                            event.actionButton == MotionEvent.BUTTON_SECONDARY
-                        ) {
+                    TaskbarUiHelper.attachItemInteractionListener(
+                        itemView = item,
+                        container = toolbar,
+                        itemIndex = idx,
+                        itemCount = visibleCount,
+                        isHorizontal = isHorizontal,
+                        isLocked = { DesktopPrefs.taskbarLocked(this) },
+                        onClick = {
+                            removeStartMenu()
+                            ioExecutor.execute {
+                                val runningTask = runningByPkg[pkg]
+                                if (runningTask != null) client.focusTask(runningTask.taskId)
+                                else client.launchApp(pkg, targetDisplayId)
+                            }
+                        },
+                        onContextMenu = { v ->
                             showAppItemContextMenu(v, pkg, runningByPkg[pkg], isToolbarItem = true)
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                        },
+                        onDragStateChanged = { dragging -> isDraggingTaskbar = dragging },
+                        onReorderDrop = { fromIdx, toIdx ->
+                            val reordered = TaskbarLayoutModel.reorderItem(pinned, fromIdx, toIdx)
+                            DesktopPrefs.setPinnedPackages(this, reordered)
+                        },
+                    )
                     toolbar.addView(item)
                 }
                 if (partition.overflow.isNotEmpty()) {
@@ -722,7 +911,8 @@ class DesktopOverlayService : Service() {
                 addAll(orderedRunningPkgs)
             }.toList()
         }
-        for (pkg in renderPkgs) {
+        val taskCount = renderPkgs.size
+        renderPkgs.forEachIndexed { idx, pkg ->
             val task = runningByPkg[pkg]
             val item = TaskbarUiHelper.createTaskbarItemView(
                 ctx = ctx,
@@ -736,30 +926,37 @@ class DesktopOverlayService : Service() {
                 dpToPx = ::dpToPx,
                 pillDrawable = ::pillDrawable,
             )
-            item.setOnClickListener {
-                removeStartMenu()
-                ioExecutor.execute {
-                    when {
-                        task == null -> client.launchApp(pkg, targetDisplayId)
-                        task.focused -> client.minimizeTask(task.taskId, activeHomePkg)
-                        else -> client.focusTask(task.taskId)
+            TaskbarUiHelper.attachItemInteractionListener(
+                itemView = item,
+                container = container,
+                itemIndex = idx,
+                itemCount = taskCount,
+                isHorizontal = isHorizontal,
+                isLocked = { DesktopPrefs.taskbarLocked(this) },
+                onClick = {
+                    removeStartMenu()
+                    ioExecutor.execute {
+                        when {
+                            task == null -> client.launchApp(pkg, targetDisplayId)
+                            task.focused -> client.minimizeTask(task.taskId, activeHomePkg)
+                            else -> client.focusTask(task.taskId)
+                        }
                     }
-                }
-            }
-            item.setOnLongClickListener {
-                showAppItemContextMenu(it, pkg, task, isToolbarItem = false)
-                true
-            }
-            item.setOnGenericMotionListener { v, event ->
-                if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
-                    event.actionButton == MotionEvent.BUTTON_SECONDARY
-                ) {
+                },
+                onContextMenu = { v ->
                     showAppItemContextMenu(v, pkg, task, isToolbarItem = false)
-                    true
-                } else {
-                    false
-                }
-            }
+                },
+                onDragStateChanged = { dragging -> isDraggingTaskbar = dragging },
+                onReorderDrop = { fromIdx, toIdx ->
+                    if (toolbarEnabled) {
+                        manualTaskOrder = TaskbarLayoutModel.reorderItem(orderedRunningPkgs, fromIdx, toIdx)
+                        updateTaskbarState(lastState)
+                    } else {
+                        manualTaskOrder = TaskbarLayoutModel.reorderItem(renderPkgs, fromIdx, toIdx)
+                        updateTaskbarState(lastState)
+                    }
+                },
+            )
             container.addView(item)
         }
         val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
