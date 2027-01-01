@@ -282,11 +282,48 @@ public final class WindowMgrServer {
                         "--windowingMode", modeStr, "-a", "android.intent.action.MAIN",
                         "-c", "android.intent.category.LAUNCHER", pkg);
             }
+            int resizedTaskId = -1;
+            if (mode == 1) {
+                resizedTaskId = resizePackageToWorkArea(did, pkg);
+            }
             return "{\"ok\":true,\"packageName\":\"" + esc(pkg) + "\",\"component\":\"" + esc(component)
                     + "\",\"displayId\":" + did + ",\"windowingMode\":" + mode
+                    + ",\"resizedTaskId\":" + resizedTaskId
                     + ",\"output\":\"" + esc(out.trim()) + "\"}";
         }
         return "{\"ok\":false,\"error\":\"not found\"}";
+    }
+
+    private static int resizePackageToWorkArea(int did, String pkg) {
+        int[] delaysMs = new int[]{150, 200, 250};
+        for (int delayMs : delaysMs) {
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return -1;
+            }
+            try {
+                DisplayState st = inspectDisplay(did);
+                if (st.displayId < 0) continue;
+                int wl = workLeft, wt = workTop, wr = workRight, wb = workBottom;
+                if (wr <= wl || wb <= wt || (workDisplayId > 0 && workDisplayId != st.displayId)) {
+                    wl = 0; wt = 0; wr = st.width; wb = st.height;
+                }
+                for (TaskInfo t : st.tasks) {
+                    if (pkg.equals(t.packageName)) {
+                        if (t.left != wl || t.top != wt || t.right != wr || t.bottom != wb) {
+                            runCmd("am", "task", "resize",
+                                    String.valueOf(t.taskId), String.valueOf(wl), String.valueOf(wt),
+                                    String.valueOf(wr), String.valueOf(wb));
+                        }
+                        return t.taskId;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return -1;
     }
 
     private static DisplayState inspectDisplay(int reqDisplayId) throws Exception {
