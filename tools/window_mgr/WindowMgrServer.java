@@ -73,6 +73,7 @@ public final class WindowMgrServer {
             }
         }
         BiometricFocusGuard.start();
+        SecureWindowGuard.start();
         ExecutorService pool = Executors.newCachedThreadPool();
         try (ServerSocket server = new ServerSocket(port, 50, InetAddress.getByName("127.0.0.1"))) {
             System.out.println("[window_mgr] listening on 127.0.0.1:" + port);
@@ -138,6 +139,9 @@ public final class WindowMgrServer {
         }
         if ("GET".equals(method) && "/biometric-guard/status".equals(path)) {
             return BiometricFocusGuard.statusJson();
+        }
+        if ("GET".equals(method) && "/secure-guard/status".equals(path)) {
+            return SecureWindowGuard.statusJson();
         }
         if ("POST".equals(method) && "/display/focus".equals(path)) {
             int did = jsonInt(body, "displayId", -1);
@@ -575,7 +579,7 @@ public final class WindowMgrServer {
         }
     }
 
-    private static String runCmd(String... cmd) throws Exception {
+    static String runCmd(String... cmd) throws Exception {
         Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         StringBuilder sb = new StringBuilder();
         try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {

@@ -56,6 +56,7 @@ class DesktopOverlayService : Service() {
         const val ACTION_CYCLE_TASK = "dev.ethereal.lapdock.ACTION_CYCLE_TASK"
         const val ACTION_SNAP_FOCUSED_TASK = "dev.ethereal.lapdock.ACTION_SNAP_FOCUSED_TASK"
         const val ACTION_TOGGLE_RECENTS = "dev.ethereal.lapdock.ACTION_TOGGLE_RECENTS"
+        const val ACTION_SHOW_NOTICE = "dev.ethereal.lapdock.ACTION_SHOW_NOTICE"
     }
 
     private data class LauncherApp(
@@ -93,6 +94,7 @@ class DesktopOverlayService : Service() {
     private var startMenuView: View? = null
     private var recentsPanelView: View? = null
     private var taskSwitcherHudView: View? = null
+    private var noticeHudView: View? = null
     private var titleBarManager: TitleBarOverlayManager? = null
     private var lastState: DesktopState? = null
     private var lastLaunchedHomePkg: String? = null
@@ -102,6 +104,7 @@ class DesktopOverlayService : Service() {
     private var pollingActive = false
 
     private val hideHudRunnable = Runnable { removeTaskSwitcherHud() }
+    private val hideNoticeRunnable = Runnable { removeNoticeHud() }
     private val autoHideCollapseRunnable = Runnable {
         if (DesktopPrefs.taskbarAutoHide(this) && startMenuView == null && recentsPanelView == null) {
             taskbarRoot?.visibility = View.GONE
@@ -121,6 +124,10 @@ class DesktopOverlayService : Service() {
                     mainHandler.post { snapFocusedTask(action) }
                 }
                 ACTION_TOGGLE_RECENTS -> mainHandler.post { toggleRecentsPanel() }
+                ACTION_SHOW_NOTICE -> {
+                    val text = intent.getStringExtra("text") ?: return
+                    mainHandler.post { showNoticeHud(text) }
+                }
             }
         }
     }
@@ -209,6 +216,7 @@ class DesktopOverlayService : Service() {
                 addAction(ACTION_CYCLE_TASK)
                 addAction(ACTION_SNAP_FOCUSED_TASK)
                 addAction(ACTION_TOGGLE_RECENTS)
+                addAction(ACTION_SHOW_NOTICE)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -243,6 +251,7 @@ class DesktopOverlayService : Service() {
         titleBarManager?.clear()
         titleBarManager = null
         removeTaskSwitcherHud()
+        removeNoticeHud()
         removeRecentsPanel()
         removeStartMenu()
         removeAutoHideTrigger()
@@ -1431,6 +1440,44 @@ class DesktopOverlayService : Service() {
         val v = taskSwitcherHudView ?: return
         runCatching { displayWm?.removeView(v) }
         taskSwitcherHudView = null
+    }
+
+    private fun showNoticeHud(text: String) {
+        val ctx = displayCtx ?: return
+        val wm = displayWm ?: return
+        mainHandler.removeCallbacks(hideNoticeRunnable)
+        removeNoticeHud()
+        val tv = TextView(ctx).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dpToPx(20), dpToPx(10), dpToPx(20), dpToPx(10))
+            background = pillDrawable(Color.argb(240, 18, 24, 30), dpToPx(14))
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dpToPx(96)
+        }
+        runCatching {
+            wm.addView(tv, params)
+            noticeHudView = tv
+            mainHandler.postDelayed(hideNoticeRunnable, 2600L)
+        }
+    }
+
+    private fun removeNoticeHud() {
+        val v = noticeHudView ?: return
+        runCatching { displayWm?.removeView(v) }
+        noticeHudView = null
     }
 
     private fun toggleRecentsPanel() {
