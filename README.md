@@ -5,6 +5,7 @@ ThinkPad (Ubuntu ベアメタル、例: ThinkPad P1 Gen 4 / tpg1) を、**USB-C 
 - **映像**: `scrcpy --new-display` により独立仮想ディスプレイを生成し、`labwc` 上でフルスクリーン表示
 - **入力**: `scrcpy` UHID（内蔵キーボード & TrackPoint / タッチパッド）および外部 Bluetooth マウスの仮想ディスプレイ自動紐付け
 - **デスクトップ UI**: Android アプリ `EtherealLapdock`（`DesktopOverlayService`）と `WindowMgrServer` によるタスクバー・タイトルバー・Recents・`Win+矢印` スナップ
+- **本体画面制御 (EtherealWindow 統合)**: Display 0 の画面回転ガード（`RotationOverlayService` + クイック設定タイル + 再起動時自動復帰）および物理キーボードによる左右分割スナップ・最大化（`WindowSnapAccessibilityService`、仮想ディスプレイフォーカス時は自動スルー）
 
 ## アーキテクチャ
 
@@ -28,7 +29,7 @@ flowchart LR
 | `config/labwc/rc.xml` | `labwc` キーバインド設定（`Win+矢印` スナップ、`Win+Tab` Recents 等） |
 | `tools/lapdock-snap-key.sh` | `labwc` からのキーイベントを `DesktopOverlayService` へ転送するブリッジ |
 | `tools/window_mgr/` | Android 側ウィンドウ操作サーバー `WindowMgrServer` |
-| `android-app/` | Android コンパニオンアプリ `EtherealLapdock`（タスクバー・タイトルバー・設定 UI） |
+| `android-app/` | Android コンパニオンアプリ `EtherealLapdock`（タスクバー・タイトルバー・設定 UI・本体画面回転ガード＆スナップ統合） |
 | `standby_ui.sh` | tty1 待機ダッシュボード (`linux-lapdock-standby.service`) |
 | `install.sh` | Ubuntu 向けインストーラ（`--dry-run`, `--uninstall` 対応） |
 
