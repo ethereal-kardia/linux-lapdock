@@ -80,7 +80,9 @@ object TitleBarDragPlanner {
 
         val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
         val maxH = (workArea.bottom - safeTop).coerceAtLeast(160)
-        if (isMaximized(startBounds, workArea, titleBarHeightPx)) {
+        if (isMaximized(startBounds, workArea, titleBarHeightPx) ||
+            isFullHeightSnapped(startBounds, workArea, titleBarHeightPx)
+        ) {
             val base = restoreBounds ?: computeDefaultRestoreBounds(workArea, titleBarHeightPx)
             val w = base.width.coerceAtMost(workArea.width).coerceAtLeast(240)
             val h = base.height.coerceAtMost(maxH).coerceAtLeast(160)
@@ -102,6 +104,12 @@ object TitleBarDragPlanner {
         return abs(bounds.left - workArea.left) <= tolerancePx &&
             abs(bounds.top - safeTop) <= tolerancePx &&
             abs(bounds.right - workArea.right) <= tolerancePx &&
+            abs(bounds.bottom - workArea.bottom) <= tolerancePx
+    }
+
+    fun isFullHeightSnapped(bounds: WorkAreaRect, workArea: WorkAreaRect, titleBarHeightPx: Int, tolerancePx: Int = 48): Boolean {
+        val safeTop = workArea.top + titleBarHeightPx.coerceAtLeast(0)
+        return abs(bounds.top - safeTop) <= tolerancePx &&
             abs(bounds.bottom - workArea.bottom) <= tolerancePx
     }
 
@@ -237,8 +245,12 @@ class TitleBarOverlayManager(
         homePackage: String?,
     ) {
         val isMax = TitleBarDragPlanner.isMaximized(task.bounds, workArea, titleBarHeightPx)
+        val isSnapped = isMax || TitleBarDragPlanner.isFullHeightSnapped(task.bounds, workArea, titleBarHeightPx)
         when (action.uppercase()) {
             "LEFT", "RIGHT" -> {
+                if (!isSnapped) {
+                    savedRestoreBounds[task.taskId] = task.bounds
+                }
                 val target = TitleBarDragPlanner.computeSnapBounds(action.uppercase(), workArea, titleBarHeightPx) ?: return
                 ioExecutor.execute {
                     client.focusTask(task.taskId)
@@ -280,12 +292,16 @@ class TitleBarOverlayManager(
                     entry.lastTitleBarHeightPx,
                 )
         } else {
-            if (action == "MAXIMIZE" && !TitleBarDragPlanner.isMaximized(
-                    entry.lastTaskBounds,
-                    entry.lastWorkArea,
-                    entry.lastTitleBarHeightPx,
-                )
-            ) {
+            val alreadySnapped = TitleBarDragPlanner.isMaximized(
+                entry.lastTaskBounds,
+                entry.lastWorkArea,
+                entry.lastTitleBarHeightPx,
+            ) || TitleBarDragPlanner.isFullHeightSnapped(
+                entry.lastTaskBounds,
+                entry.lastWorkArea,
+                entry.lastTitleBarHeightPx,
+            )
+            if ((action == "MAXIMIZE" || action == "LEFT" || action == "RIGHT") && !alreadySnapped) {
                 savedRestoreBounds[taskId] = entry.lastTaskBounds
             }
             TitleBarDragPlanner.computeSnapBounds(
@@ -386,7 +402,11 @@ class TitleBarOverlayManager(
                     val dy = (event.rawY - downRawY).toInt()
                     if (entry.isDragging) {
                         entry.isDragging = false
-                        val wasMaximized = TitleBarDragPlanner.isMaximized(
+                        val wasSnapped = TitleBarDragPlanner.isMaximized(
+                            startTaskBounds,
+                            entry.lastWorkArea,
+                            entry.lastTitleBarHeightPx,
+                        ) || TitleBarDragPlanner.isFullHeightSnapped(
                             startTaskBounds,
                             entry.lastWorkArea,
                             entry.lastTitleBarHeightPx,
@@ -399,14 +419,14 @@ class TitleBarOverlayManager(
                             dy = dy,
                             workArea = entry.lastWorkArea,
                             titleBarHeightPx = entry.lastTitleBarHeightPx,
-                            restoreBounds = if (wasMaximized) savedRestoreBounds[task.taskId] else null,
+                            restoreBounds = if (wasSnapped) savedRestoreBounds[task.taskId] else null,
                         )
                         when (outcome) {
                             is DragDropOutcome.Snap -> {
                                 performSnap(task.taskId, entry, outcome.action)
                             }
                             is DragDropOutcome.Move -> {
-                                if (wasMaximized) {
+                                if (wasSnapped) {
                                     savedRestoreBounds.remove(task.taskId)
                                 }
                                 ioExecutor.execute {

@@ -227,4 +227,24 @@ class TitleBarLayoutTest {
             outcome,
         )
     }
+
+    @Test
+    fun dragDrop_halfSnappedWindow_pulledDown_autoRestoresAndMovesFreely() {
+        val workArea = WorkAreaRect(96, 0, 3840, 2400)
+        val rightHalfBounds = WorkAreaRect(1968, 48, 3840, 2400)
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 2400,
+            dropY = 500,
+            startBounds = rightHalfBounds,
+            dx = -100,
+            dy = 476,
+            workArea = workArea,
+            titleBarHeightPx = 48,
+            restoreBounds = null,
+        )
+        assertTrue(outcome is DragDropOutcome.Move)
+        val moved = (outcome as DragDropOutcome.Move).newBounds
+        assertTrue(moved.top > 400)
+        assertTrue(moved.height < workArea.height - 48)
+    }
 }
