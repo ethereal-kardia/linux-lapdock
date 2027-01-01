@@ -291,6 +291,58 @@ class TitleBarOverlayManager(
     private val entries = LinkedHashMap<Int, BarEntry>()
     private val savedRestoreBounds = HashMap<Int, WorkAreaRect>()
     private val suppressedUntilMs = HashMap<Int, Long>()
+    private val liveDragLock = Any()
+    private var liveDragPendingTaskId = -1
+    private var liveDragPendingBounds: WorkAreaRect? = null
+    private var liveDragInFlight = false
+    private var lastLiveDragSentMs = 0L
+
+    private fun scheduleLiveDragResize(taskId: Int, bounds: WorkAreaRect) {
+        val now = SystemClock.uptimeMillis()
+        var shouldDispatch = false
+        synchronized(liveDragLock) {
+            liveDragPendingTaskId = taskId
+            liveDragPendingBounds = bounds
+            if (!liveDragInFlight && now - lastLiveDragSentMs >= 25L) {
+                liveDragInFlight = true
+                shouldDispatch = true
+            }
+        }
+        if (shouldDispatch) {
+            dispatchLiveDragLoop()
+        }
+    }
+
+    private fun dispatchLiveDragLoop() {
+        ioExecutor.execute {
+            while (true) {
+                val tid: Int
+                val rect: WorkAreaRect
+                synchronized(liveDragLock) {
+                    val pending = liveDragPendingBounds
+                    val pendingId = liveDragPendingTaskId
+                    if (pending == null || pendingId < 0) {
+                        liveDragInFlight = false
+                        return@execute
+                    }
+                    tid = pendingId
+                    rect = pending
+                    liveDragPendingBounds = null
+                    lastLiveDragSentMs = SystemClock.uptimeMillis()
+                }
+                client.resizeTask(tid, rect)
+            }
+        }
+    }
+
+    private fun clearPendingLiveDrag(taskId: Int) {
+        synchronized(liveDragLock) {
+            if (liveDragPendingTaskId == taskId) {
+                liveDragPendingTaskId = -1
+                liveDragPendingBounds = null
+            }
+        }
+    }
 
     fun update(state: DesktopState?, enabled: Boolean, titleBarHeightPx: Int) {
         if (!enabled || state == null || titleBarHeightPx <= 0) {
@@ -550,6 +602,7 @@ class TitleBarOverlayManager(
         var dragGrabRatioX = 0.5f
         var dragGrabOffsetY = titleBarHeightPx / 2
         var dragPreviewWidth = rect.width
+        var dragPreviewHeight = task.bounds.height
 
         dragArea.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -577,12 +630,17 @@ class TitleBarOverlayManager(
                         0.5f
                     }
                     dragGrabOffsetY = (downRawY - startBarRect.top).toInt().coerceIn(0, startBarRect.height.coerceAtLeast(1))
-                    dragPreviewWidth = if (dragWasSnapped) {
+                    val safeTop = (entry.lastWorkArea.top + entry.lastTitleBarHeightPx.coerceAtLeast(0))
+                        .coerceAtMost(entry.lastWorkArea.bottom - 1)
+                    val maxH = (entry.lastWorkArea.bottom - safeTop).coerceAtLeast(160)
+                    if (dragWasSnapped) {
                         val base = savedRestoreBounds[task.taskId]
                             ?: TitleBarDragPlanner.computeDefaultRestoreBounds(entry.lastWorkArea, entry.lastTitleBarHeightPx)
-                        base.width.coerceAtMost(entry.lastWorkArea.width).coerceAtLeast(240)
+                        dragPreviewWidth = base.width.coerceAtMost(entry.lastWorkArea.width).coerceAtLeast(240)
+                        dragPreviewHeight = base.height.coerceAtMost(maxH).coerceAtLeast(160)
                     } else {
-                        startBarRect.width
+                        dragPreviewWidth = startTaskBounds.width.coerceAtMost(entry.lastWorkArea.width).coerceAtLeast(240)
+                        dragPreviewHeight = startTaskBounds.height.coerceAtMost(maxH).coerceAtLeast(160)
                     }
                     entry.isDragging = false
                     true
@@ -593,27 +651,43 @@ class TitleBarOverlayManager(
                     val dy = (event.rawY - downRawY).toInt()
                     if (!entry.isDragging && (abs(dx) > 10 || abs(dy) > 10)) {
                         entry.isDragging = true
+                        ioExecutor.execute { client.focusTask(task.taskId) }
                     }
                     if (entry.isDragging) {
-                        val previewLeft = if (dragWasSnapped) {
-                            (event.rawX.toInt() - (dragPreviewWidth * dragGrabRatioX).toInt())
-                                .coerceIn(entry.lastWorkArea.left, (entry.lastWorkArea.right - dragPreviewWidth).coerceAtLeast(entry.lastWorkArea.left))
+                        val wa = entry.lastWorkArea
+                        val tb = entry.lastTitleBarHeightPx.coerceAtLeast(0)
+                        val safeTop = (wa.top + tb).coerceAtMost(wa.bottom - 1)
+                        val rawLeft = if (dragWasSnapped) {
+                            event.rawX.toInt() - (dragPreviewWidth * dragGrabRatioX).toInt()
                         } else {
-                            startBarRect.left + dx
+                            startTaskBounds.left + dx
                         }
-                        val previewTop = if (dragWasSnapped) {
-                            (event.rawY.toInt() - dragGrabOffsetY).coerceAtLeast(entry.lastWorkArea.top)
+                        val rawTaskTop = if (dragWasSnapped) {
+                            event.rawY.toInt() - dragGrabOffsetY + tb
                         } else {
-                            startBarRect.top + dy
+                            startTaskBounds.top + dy
                         }
+                        val liveLeft = rawLeft.coerceIn(wa.left, (wa.right - dragPreviewWidth).coerceAtLeast(wa.left))
+                        val liveTaskTop = rawTaskTop.coerceIn(safeTop, (wa.bottom - dragPreviewHeight).coerceAtLeast(safeTop))
+                        val liveBounds = WorkAreaRect(
+                            left = liveLeft,
+                            top = liveTaskTop,
+                            right = liveLeft + dragPreviewWidth,
+                            bottom = liveTaskTop + dragPreviewHeight,
+                        )
+                        val previewBarTop = (liveTaskTop - tb).coerceAtLeast(wa.top)
                         val previewRect = WorkAreaRect(
-                            left = previewLeft,
-                            top = previewTop,
-                            right = previewLeft + dragPreviewWidth,
-                            bottom = previewTop + startBarRect.height,
+                            left = liveLeft,
+                            top = previewBarTop,
+                            right = liveLeft + dragPreviewWidth,
+                            bottom = previewBarTop + startBarRect.height,
                         )
                         runCatching { windowManager.updateViewLayout(root, buildLayoutParams(previewRect)) }
                         entry.lastRect = previewRect
+                        entry.lastTaskBounds = liveBounds
+                        entry.optimisticBounds = liveBounds
+                        entry.optimisticUntilMs = SystemClock.uptimeMillis() + 500L
+                        scheduleLiveDragResize(task.taskId, liveBounds)
                     }
                     true
                 }
@@ -621,8 +695,9 @@ class TitleBarOverlayManager(
                 MotionEvent.ACTION_CANCEL -> {
                     if (entry.isDragging) {
                         entry.isDragging = false
-                        runCatching { windowManager.updateViewLayout(root, buildLayoutParams(startBarRect)) }
-                        entry.lastRect = startBarRect
+                        clearPendingLiveDrag(task.taskId)
+                        applyOptimisticMove(entry, startTaskBounds, entry.lastWorkArea, entry.lastTitleBarHeightPx)
+                        ioExecutor.execute { client.resizeTask(task.taskId, startTaskBounds) }
                     }
                     true
                 }
@@ -632,6 +707,7 @@ class TitleBarOverlayManager(
                     val dy = (event.rawY - downRawY).toInt()
                     if (entry.isDragging) {
                         entry.isDragging = false
+                        clearPendingLiveDrag(task.taskId)
                         val outcome = TitleBarDragPlanner.planDrop(
                             dropX = event.rawX.toInt(),
                             dropY = event.rawY.toInt(),

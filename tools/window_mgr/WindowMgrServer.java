@@ -209,11 +209,17 @@ public final class WindowMgrServer {
             if (taskId < 0 || r <= l || b <= t) {
                 return "{\"ok\":false,\"error\":\"invalid taskId or bounds\"}";
             }
+            String atmErr = invokeAtmResizeTask(taskId, l, t, r, b);
+            if (atmErr == null) {
+                return "{\"ok\":true,\"mode\":\"atm\",\"taskId\":" + taskId
+                        + ",\"bounds\":{\"left\":" + l + ",\"top\":" + t + ",\"right\":" + r + ",\"bottom\":" + b + "}}";
+            }
             String out = runCmd("am", "task", "resize",
                     String.valueOf(taskId), String.valueOf(l), String.valueOf(t),
                     String.valueOf(r), String.valueOf(b));
-            return "{\"ok\":true,\"taskId\":" + taskId
+            return "{\"ok\":true,\"mode\":\"am\",\"taskId\":" + taskId
                     + ",\"bounds\":{\"left\":" + l + ",\"top\":" + t + ",\"right\":" + r + ",\"bottom\":" + b + "}"
+                    + ",\"atmError\":\"" + esc(atmErr) + "\""
                     + ",\"output\":\"" + esc(out.trim()) + "\"}";
         }
         if ("POST".equals(method) && "/task/focus".equals(path)) {
@@ -435,18 +441,47 @@ public final class WindowMgrServer {
         return st;
     }
 
+    private static volatile Object cachedAtm;
+
+    private static Object getAtm() throws Exception {
+        Object atm = cachedAtm;
+        if (atm != null) return atm;
+        Class<?> sm = Class.forName("android.os.ServiceManager");
+        Object binder = sm.getMethod("getService", String.class).invoke(null, "activity_task");
+        if (binder == null) return null;
+        Class<?> ibinder = Class.forName("android.os.IBinder");
+        Class<?> stub = Class.forName("android.app.IActivityTaskManager$Stub");
+        atm = stub.getMethod("asInterface", ibinder).invoke(null, binder);
+        cachedAtm = atm;
+        return atm;
+    }
+
+    private static String invokeAtmResizeTask(int taskId, int l, int t, int r, int b) {
+        try {
+            Object atm = getAtm();
+            if (atm == null) return "activity_task service null";
+            Class<?> rectCls = Class.forName("android.graphics.Rect");
+            Object rect = rectCls.getConstructor(int.class, int.class, int.class, int.class)
+                    .newInstance(l, t, r, b);
+            Method m = atm.getClass().getMethod("resizeTask", int.class, rectCls, int.class);
+            m.invoke(atm, taskId, rect, 1);
+            return null;
+        } catch (Throwable th) {
+            cachedAtm = null;
+            Throwable c = th.getCause() != null ? th.getCause() : th;
+            return c.getClass().getSimpleName() + ": " + c.getMessage();
+        }
+    }
+
     private static String invokeAtmInt(String methodName, int arg) {
         try {
-            Class<?> sm = Class.forName("android.os.ServiceManager");
-            Object binder = sm.getMethod("getService", String.class).invoke(null, "activity_task");
-            if (binder == null) return "activity_task service null";
-            Class<?> ibinder = Class.forName("android.os.IBinder");
-            Class<?> stub = Class.forName("android.app.IActivityTaskManager$Stub");
-            Object atm = stub.getMethod("asInterface", ibinder).invoke(null, binder);
+            Object atm = getAtm();
+            if (atm == null) return "activity_task service null";
             Method m = atm.getClass().getMethod(methodName, int.class);
             m.invoke(atm, arg);
             return null;
         } catch (Throwable t) {
+            cachedAtm = null;
             Throwable c = t.getCause() != null ? t.getCause() : t;
             return c.getClass().getSimpleName() + ": " + c.getMessage();
         }
