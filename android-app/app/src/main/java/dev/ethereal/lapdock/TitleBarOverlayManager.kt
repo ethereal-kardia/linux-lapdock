@@ -33,6 +33,22 @@ object TitleBarLayout {
         if (bottom <= top) return null
         return WorkAreaRect(left, top, right, bottom)
     }
+
+    fun isOccludedByFront(
+        barRect: WorkAreaRect,
+        frontRects: List<WorkAreaRect>,
+    ): Boolean {
+        for (front in frontRects) {
+            if (barRect.left < front.right &&
+                barRect.right > front.left &&
+                barRect.top < front.bottom &&
+                barRect.bottom > front.top
+            ) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 sealed class DragDropOutcome {
@@ -78,6 +94,34 @@ object TitleBarDragPlanner {
             abs(bounds.right - workArea.right) <= tolerancePx &&
             abs(bounds.bottom - workArea.bottom) <= tolerancePx
     }
+
+    fun computeSnapBounds(
+        action: String,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+    ): WorkAreaRect? {
+        val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
+        val midX = workArea.left + workArea.width / 2
+        return when (action) {
+            "MAXIMIZE" -> WorkAreaRect(workArea.left, safeTop, workArea.right, workArea.bottom)
+            "LEFT" -> WorkAreaRect(workArea.left, safeTop, midX.coerceAtLeast(workArea.left + 1), workArea.bottom)
+            "RIGHT" -> WorkAreaRect(midX.coerceAtMost(workArea.right - 1), safeTop, workArea.right, workArea.bottom)
+            else -> null
+        }
+    }
+
+    fun computeDefaultRestoreBounds(
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+    ): WorkAreaRect {
+        val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
+        val availH = (workArea.bottom - safeTop).coerceAtLeast(160)
+        val w = (workArea.width * 0.65f).toInt().coerceIn(240, workArea.width.coerceAtLeast(240))
+        val h = (availH * 0.75f).toInt().coerceIn(160, availH)
+        val left = workArea.left + (workArea.width - w) / 2
+        val top = safeTop + (availH - h) / 2
+        return WorkAreaRect(left, top, left + w, top + h)
+    }
 }
 
 class TitleBarOverlayManager(
@@ -101,6 +145,7 @@ class TitleBarOverlayManager(
     )
 
     private val entries = LinkedHashMap<Int, BarEntry>()
+    private val savedRestoreBounds = HashMap<Int, WorkAreaRect>()
 
     fun update(state: DesktopState?, enabled: Boolean, titleBarHeightPx: Int) {
         if (!enabled || state == null || titleBarHeightPx <= 0) {
@@ -108,16 +153,32 @@ class TitleBarOverlayManager(
             return
         }
         val activeIds = HashSet<Int>()
+        val existingTaskIds = state.tasks.mapTo(HashSet()) { it.taskId }
+        savedRestoreBounds.keys.retainAll(existingTaskIds)
+
         val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
+        val frontOccludingRects = ArrayList<WorkAreaRect>()
         for (task in state.tasks) {
-            if (task.packageName == homePkg) continue
+            if (!homePkg.isNullOrEmpty() && task.packageName == homePkg) {
+                break
+            }
             val barRect = TitleBarLayout.computeBarRect(
                 taskBounds = task.bounds,
                 workArea = state.workArea,
                 titleBarHeightPx = titleBarHeightPx,
                 windowingMode = task.windowingMode,
                 visible = task.visible,
-            ) ?: continue
+            )
+            if (barRect == null) {
+                if (task.visible) frontOccludingRects.add(task.bounds)
+                continue
+            }
+            val occluded = TitleBarLayout.isOccludedByFront(barRect, frontOccludingRects)
+            frontOccludingRects.add(task.bounds)
+            frontOccludingRects.add(barRect)
+            if (occluded) {
+                continue
+            }
             activeIds.add(task.taskId)
 
             val existing = entries[task.taskId]
@@ -155,6 +216,36 @@ class TitleBarOverlayManager(
             runCatching { windowManager.removeView(entry.view) }
         }
         entries.clear()
+        savedRestoreBounds.clear()
+    }
+
+    private fun performSnap(taskId: Int, entry: BarEntry, action: String) {
+        val targetBounds = if (action == "RESTORE") {
+            savedRestoreBounds.remove(taskId)
+                ?: TitleBarDragPlanner.computeDefaultRestoreBounds(
+                    entry.lastWorkArea,
+                    entry.lastTitleBarHeightPx,
+                )
+        } else {
+            if (action == "MAXIMIZE" && !TitleBarDragPlanner.isMaximized(
+                    entry.lastTaskBounds,
+                    entry.lastWorkArea,
+                    entry.lastTitleBarHeightPx,
+                )
+            ) {
+                savedRestoreBounds[taskId] = entry.lastTaskBounds
+            }
+            TitleBarDragPlanner.computeSnapBounds(
+                action = action,
+                workArea = entry.lastWorkArea,
+                titleBarHeightPx = entry.lastTitleBarHeightPx,
+            )
+        } ?: return
+
+        ioExecutor.execute {
+            client.focusTask(taskId)
+            client.resizeTask(taskId, targetBounds)
+        }
     }
 
     private fun createEntry(
@@ -245,10 +336,13 @@ class TitleBarOverlayManager(
                         )
                         when (outcome) {
                             is DragDropOutcome.Snap -> {
-                                client.requestSnapViaEtherealWindow(serviceContext, displayId, task.taskId, outcome.action)
+                                performSnap(task.taskId, entry, outcome.action)
                             }
                             is DragDropOutcome.Move -> {
-                                ioExecutor.execute { client.resizeTask(task.taskId, outcome.newBounds) }
+                                ioExecutor.execute {
+                                    client.focusTask(task.taskId)
+                                    client.resizeTask(task.taskId, outcome.newBounds)
+                                }
                             }
                         }
                     } else {
@@ -260,12 +354,7 @@ class TitleBarOverlayManager(
                                 entry.lastWorkArea,
                                 entry.lastTitleBarHeightPx,
                             )
-                            client.requestSnapViaEtherealWindow(
-                                serviceContext,
-                                displayId,
-                                task.taskId,
-                                if (isMax) "RESTORE" else "MAXIMIZE",
-                            )
+                            performSnap(task.taskId, entry, if (isMax) "RESTORE" else "MAXIMIZE")
                         } else {
                             entry.lastTapMs = now
                             ioExecutor.execute { client.focusTask(task.taskId) }
@@ -292,13 +381,14 @@ class TitleBarOverlayManager(
 
         val btnColor = Color.parseColor("#CBD5DF")
         addBtn("◧", btnColor) {
-            client.requestSnapViaEtherealWindow(serviceContext, displayId, task.taskId, "LEFT")
+            performSnap(task.taskId, entry, "LEFT")
         }
         addBtn("◨", btnColor) {
-            client.requestSnapViaEtherealWindow(serviceContext, displayId, task.taskId, "RIGHT")
+            performSnap(task.taskId, entry, "RIGHT")
         }
         addBtn("—", btnColor) {
-            ioExecutor.execute { client.minimizeTask(task.taskId) }
+            val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
+            ioExecutor.execute { client.minimizeTask(task.taskId, homePkg) }
         }
         addBtn("□", btnColor) {
             val isMax = TitleBarDragPlanner.isMaximized(
@@ -306,12 +396,7 @@ class TitleBarOverlayManager(
                 entry.lastWorkArea,
                 entry.lastTitleBarHeightPx,
             )
-            client.requestSnapViaEtherealWindow(
-                serviceContext,
-                displayId,
-                task.taskId,
-                if (isMax) "RESTORE" else "MAXIMIZE",
-            )
+            performSnap(task.taskId, entry, if (isMax) "RESTORE" else "MAXIMIZE")
         }
         addBtn("✕", Color.parseColor("#F08080")) {
             ioExecutor.execute { client.closeTask(task.taskId) }

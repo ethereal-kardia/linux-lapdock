@@ -19,6 +19,8 @@ object DesktopPrefs {
     private const val PREF_NAME = "ethereal_desktop_prefs"
     private const val KEY_TASKBAR_POS = "taskbar_position"
     private const val KEY_TASKBAR_SIZE_DP = "taskbar_size_dp"
+    private const val KEY_TASKBAR_HORIZONTAL_SIZE_DP = "taskbar_horizontal_size_dp"
+    private const val KEY_TASKBAR_VERTICAL_SIZE_DP = "taskbar_vertical_size_dp"
     private const val KEY_TASKBAR_AUTO_HIDE = "taskbar_auto_hide"
     private const val KEY_TITLE_BAR_ENABLED = "title_bar_enabled"
     private const val KEY_TITLE_BAR_HEIGHT_DP = "title_bar_height_dp"
@@ -47,12 +49,34 @@ object DesktopPrefs {
         notifyChanged(context)
     }
 
-    fun taskbarSizeDp(context: Context): Int =
-        prefs(context).getInt(KEY_TASKBAR_SIZE_DP, 52).coerceIn(40, 72)
+    fun taskbarHorizontalSizeDp(context: Context): Int {
+        val sp = prefs(context)
+        val fallback = if (sp.contains(KEY_TASKBAR_SIZE_DP)) sp.getInt(KEY_TASKBAR_SIZE_DP, 52) else 52
+        return sp.getInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, fallback).coerceIn(40, 72)
+    }
+
+    fun setTaskbarHorizontalSizeDp(context: Context, dp: Int) {
+        prefs(context).edit().putInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, dp.coerceIn(40, 72)).apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarVerticalSizeDp(context: Context): Int =
+        prefs(context).getInt(KEY_TASKBAR_VERTICAL_SIZE_DP, 64).coerceIn(40, 84)
+
+    fun setTaskbarVerticalSizeDp(context: Context, dp: Int) {
+        prefs(context).edit().putInt(KEY_TASKBAR_VERTICAL_SIZE_DP, dp.coerceIn(40, 84)).apply()
+        notifyChanged(context)
+    }
+
+    fun taskbarSizeDp(context: Context, pos: TaskbarPosition = taskbarPosition(context)): Int =
+        if (pos == TaskbarPosition.LEFT) taskbarVerticalSizeDp(context) else taskbarHorizontalSizeDp(context)
 
     fun setTaskbarSizeDp(context: Context, dp: Int) {
-        prefs(context).edit().putInt(KEY_TASKBAR_SIZE_DP, dp.coerceIn(40, 72)).apply()
-        notifyChanged(context)
+        if (taskbarPosition(context) == TaskbarPosition.LEFT) {
+            setTaskbarVerticalSizeDp(context, dp)
+        } else {
+            setTaskbarHorizontalSizeDp(context, dp)
+        }
     }
 
     fun taskbarAutoHide(context: Context): Boolean =

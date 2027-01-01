@@ -12,6 +12,12 @@ class WorkAreaCalculatorTest {
     }
 
     @Test
+    fun topTaskbar_shrinksHeightFromTop() {
+        val result = WorkAreaCalculator.compute(3840, 2400, TaskbarPosition.TOP, 78, false)
+        assertEquals(WorkAreaRect(0, 78, 3840, 2400), result)
+    }
+
+    @Test
     fun leftTaskbar_shrinksWidthFromLeft() {
         val result = WorkAreaCalculator.compute(3840, 2400, TaskbarPosition.LEFT, 78, false)
         assertEquals(WorkAreaRect(78, 0, 3840, 2400), result)
@@ -20,8 +26,10 @@ class WorkAreaCalculatorTest {
     @Test
     fun autoHide_returnsFullDisplay() {
         val bottom = WorkAreaCalculator.compute(3840, 2400, TaskbarPosition.BOTTOM, 78, true)
+        val top = WorkAreaCalculator.compute(3840, 2400, TaskbarPosition.TOP, 78, true)
         val left = WorkAreaCalculator.compute(3840, 2400, TaskbarPosition.LEFT, 78, true)
         assertEquals(WorkAreaRect(0, 0, 3840, 2400), bottom)
+        assertEquals(WorkAreaRect(0, 0, 3840, 2400), top)
         assertEquals(WorkAreaRect(0, 0, 3840, 2400), left)
     }
 

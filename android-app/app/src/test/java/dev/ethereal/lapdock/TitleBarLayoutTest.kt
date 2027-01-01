@@ -172,4 +172,38 @@ class TitleBarLayoutTest {
             )
         )
     }
+
+    @Test
+    fun computeSnapBounds_returnsLeftRightMaximizeInsideWorkArea() {
+        val workArea = WorkAreaRect(0, 78, 3840, 2400)
+        assertEquals(
+            WorkAreaRect(0, 126, 3840, 2400),
+            TitleBarDragPlanner.computeSnapBounds("MAXIMIZE", workArea, 48),
+        )
+        assertEquals(
+            WorkAreaRect(0, 126, 1920, 2400),
+            TitleBarDragPlanner.computeSnapBounds("LEFT", workArea, 48),
+        )
+        assertEquals(
+            WorkAreaRect(1920, 126, 3840, 2400),
+            TitleBarDragPlanner.computeSnapBounds("RIGHT", workArea, 48),
+        )
+    }
+
+    @Test
+    fun isOccludedByFront_detectsOverlappingBarAndAllowsSideBySide() {
+        val leftBar = WorkAreaRect(0, 0, 1920, 48)
+        val rightBar = WorkAreaRect(1920, 0, 3840, 48)
+        val overlappingBar = WorkAreaRect(100, 0, 2000, 48)
+        val frontWindowBody = WorkAreaRect(0, 48, 1920, 2320)
+
+        assertFalse(TitleBarLayout.isOccludedByFront(rightBar, listOf(frontWindowBody, leftBar)))
+        assertTrue(TitleBarLayout.isOccludedByFront(overlappingBar, listOf(frontWindowBody, leftBar)))
+        assertTrue(
+            TitleBarLayout.isOccludedByFront(
+                WorkAreaRect(200, 200, 1400, 248),
+                listOf(frontWindowBody, leftBar),
+            )
+        )
+    }
 }

@@ -247,7 +247,7 @@ class DesktopOverlayService : Service() {
         removeTaskbar()
 
         val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this))
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
         val autoHide = DesktopPrefs.taskbarAutoHide(this)
         val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
             dpToPx(DesktopPrefs.titleBarHeightDp(this))
@@ -266,9 +266,9 @@ class DesktopOverlayService : Service() {
             client.postWorkArea(targetDisplayId, workArea, titleBarPx)
         }
 
-        val isBottom = pos == TaskbarPosition.BOTTOM
+        val isHorizontal = pos != TaskbarPosition.LEFT
         val root = LinearLayout(ctx).apply {
-            orientation = if (isBottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
             setBackgroundColor(Color.argb(236, 18, 23, 28))
             setPadding(dpToPx(6), dpToPx(4), dpToPx(6), dpToPx(4))
@@ -281,7 +281,7 @@ class DesktopOverlayService : Service() {
             gravity = Gravity.CENTER
             val sz = dpToPx(40)
             layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                if (isBottom) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
+                if (isHorizontal) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
             }
             background = pillDrawable(Color.parseColor("#24303B"), dpToPx(8))
             setOnClickListener { toggleStartMenu() }
@@ -303,10 +303,10 @@ class DesktopOverlayService : Service() {
         root.addView(startBtn)
 
         val appsLinear = LinearLayout(ctx).apply {
-            orientation = if (isBottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
         }
-        val scroller: View = if (isBottom) {
+        val scroller: View = if (isHorizontal) {
             HorizontalScrollView(ctx).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(appsLinear)
@@ -323,7 +323,7 @@ class DesktopOverlayService : Service() {
         appContainer = appsLinear
 
         val tray = LinearLayout(ctx).apply {
-            orientation = if (isBottom) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(2))
         }
@@ -331,7 +331,7 @@ class DesktopOverlayService : Service() {
         val dot = View(ctx).apply {
             val sz = dpToPx(8)
             layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                if (isBottom) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
+                if (isHorizontal) rightMargin = dpToPx(6) else bottomMargin = dpToPx(6)
             }
             background = pillDrawable(Color.parseColor("#7AD4A6"), dpToPx(4))
         }
@@ -365,7 +365,7 @@ class DesktopOverlayService : Service() {
             gravity = Gravity.CENTER
             val sz = dpToPx(34)
             layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                if (isBottom) leftMargin = dpToPx(4) else topMargin = dpToPx(4)
+                if (isHorizontal) leftMargin = dpToPx(4) else topMargin = dpToPx(4)
             }
             background = pillDrawable(Color.parseColor("#24303B"), dpToPx(6))
             setOnClickListener { openDesktopSettingsOnLapdock() }
@@ -377,10 +377,10 @@ class DesktopOverlayService : Service() {
             textSize = 14f
             setTextColor(Color.parseColor("#8A97A3"))
             gravity = Gravity.CENTER
-            val w = if (isBottom) dpToPx(22) else dpToPx(34)
-            val h = if (isBottom) dpToPx(34) else dpToPx(22)
+            val w = if (isHorizontal) dpToPx(22) else dpToPx(34)
+            val h = if (isHorizontal) dpToPx(34) else dpToPx(22)
             layoutParams = LinearLayout.LayoutParams(w, h).apply {
-                if (isBottom) leftMargin = dpToPx(4) else topMargin = dpToPx(4)
+                if (isHorizontal) leftMargin = dpToPx(4) else topMargin = dpToPx(4)
             }
             background = pillDrawable(Color.parseColor("#24303B"), dpToPx(4))
             setOnClickListener {
@@ -392,15 +392,19 @@ class DesktopOverlayService : Service() {
         root.addView(tray)
 
         val params = WindowManager.LayoutParams(
-            if (isBottom) WindowManager.LayoutParams.MATCH_PARENT else barPx,
-            if (isBottom) barPx else WindowManager.LayoutParams.MATCH_PARENT,
+            if (isHorizontal) WindowManager.LayoutParams.MATCH_PARENT else barPx,
+            if (isHorizontal) barPx else WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = if (isBottom) (Gravity.BOTTOM or Gravity.START) else (Gravity.START or Gravity.TOP)
+            gravity = when (pos) {
+                TaskbarPosition.BOTTOM -> Gravity.BOTTOM or Gravity.START
+                TaskbarPosition.TOP -> Gravity.TOP or Gravity.START
+                TaskbarPosition.LEFT -> Gravity.START or Gravity.TOP
+            }
         }
 
         if (autoHide) {
@@ -425,11 +429,12 @@ class DesktopOverlayService : Service() {
         }
 
         if (autoHide) {
-            addAutoHideTrigger(ctx, wm, isBottom)
+            addAutoHideTrigger(ctx, wm, pos)
         }
     }
 
-    private fun addAutoHideTrigger(ctx: Context, wm: WindowManager, isBottom: Boolean) {
+    private fun addAutoHideTrigger(ctx: Context, wm: WindowManager, pos: TaskbarPosition) {
+        val isHorizontal = pos != TaskbarPosition.LEFT
         val edgePx = dpToPx(8)
         val trigger = View(ctx).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -449,15 +454,19 @@ class DesktopOverlayService : Service() {
             }
         }
         val lp = WindowManager.LayoutParams(
-            if (isBottom) WindowManager.LayoutParams.MATCH_PARENT else edgePx,
-            if (isBottom) edgePx else WindowManager.LayoutParams.MATCH_PARENT,
+            if (isHorizontal) WindowManager.LayoutParams.MATCH_PARENT else edgePx,
+            if (isHorizontal) edgePx else WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = if (isBottom) (Gravity.BOTTOM or Gravity.START) else (Gravity.START or Gravity.TOP)
+            gravity = when (pos) {
+                TaskbarPosition.BOTTOM -> Gravity.BOTTOM or Gravity.START
+                TaskbarPosition.TOP -> Gravity.TOP or Gravity.START
+                TaskbarPosition.LEFT -> Gravity.START or Gravity.TOP
+            }
         }
         runCatching {
             wm.addView(trigger, lp)
@@ -511,13 +520,14 @@ class DesktopOverlayService : Service() {
             addAll(runningByPkg.keys)
         }
 
-        val isBottom = DesktopPrefs.taskbarPosition(this) == TaskbarPosition.BOTTOM
+        val pos = DesktopPrefs.taskbarPosition(this)
+        val isHorizontal = pos != TaskbarPosition.LEFT
         val iconBoxPx = dpToPx(38)
         for (pkg in orderedPkgs) {
             val task = runningByPkg[pkg]
             val item = FrameLayout(ctx).apply {
                 layoutParams = LinearLayout.LayoutParams(iconBoxPx, iconBoxPx).apply {
-                    if (isBottom) {
+                    if (isHorizontal) {
                         leftMargin = dpToPx(3)
                         rightMargin = dpToPx(3)
                     } else {
@@ -551,10 +561,13 @@ class DesktopOverlayService : Service() {
                 val indicator = View(ctx).apply {
                     setBackgroundColor(if (task.focused) Color.parseColor("#3FB8C9") else Color.parseColor("#8A97A3"))
                 }
-                val indParams = if (isBottom) {
-                    FrameLayout.LayoutParams(dpToPx(16), dpToPx(3), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-                } else {
-                    FrameLayout.LayoutParams(dpToPx(3), dpToPx(16), Gravity.START or Gravity.CENTER_VERTICAL)
+                val indParams = when (pos) {
+                    TaskbarPosition.BOTTOM ->
+                        FrameLayout.LayoutParams(dpToPx(16), dpToPx(3), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    TaskbarPosition.TOP ->
+                        FrameLayout.LayoutParams(dpToPx(16), dpToPx(3), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                    TaskbarPosition.LEFT ->
+                        FrameLayout.LayoutParams(dpToPx(3), dpToPx(16), Gravity.START or Gravity.CENTER_VERTICAL)
                 }
                 item.addView(indicator, indParams)
             }
@@ -564,7 +577,7 @@ class DesktopOverlayService : Service() {
                 ioExecutor.execute {
                     when {
                         task == null -> client.launchApp(pkg, targetDisplayId)
-                        task.focused -> client.minimizeTask(task.taskId)
+                        task.focused -> client.minimizeTask(task.taskId, activeHomePkg)
                         else -> client.focusTask(task.taskId)
                     }
                 }
@@ -597,17 +610,18 @@ class DesktopOverlayService : Service() {
         val ctx = displayCtx ?: return
         val pos = DesktopPrefs.taskbarPosition(this)
         PopupMenu(ctx, anchor).apply {
-            menu.add(0, 1, 0, if (pos == TaskbarPosition.BOTTOM) "タスクバーを左 (縦) に移動" else "タスクバーを下 (横) に移動")
-            menu.add(0, 2, 1, "デスクトップ設定を開く")
-            menu.add(0, 3, 2, "EtherealWindow (スナップ設定) を開く")
+            if (pos != TaskbarPosition.BOTTOM) menu.add(0, 1, 0, "タスクバーを下 (横) に移動")
+            if (pos != TaskbarPosition.TOP) menu.add(0, 2, 1, "タスクバーを上 (横) に移動")
+            if (pos != TaskbarPosition.LEFT) menu.add(0, 3, 2, "タスクバーを左 (縦) に移動")
+            menu.add(0, 4, 3, "デスクトップ設定を開く")
+            menu.add(0, 5, 4, "EtherealWindow (スナップ設定) を開く")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
-                    1 -> DesktopPrefs.setTaskbarPosition(
-                        this@DesktopOverlayService,
-                        if (pos == TaskbarPosition.BOTTOM) TaskbarPosition.LEFT else TaskbarPosition.BOTTOM,
-                    )
-                    2 -> openDesktopSettingsOnLapdock()
-                    3 -> openPackageOnLapdock("jp.kirin.ethereal.window")
+                    1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
+                    2 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.TOP)
+                    3 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.LEFT)
+                    4 -> openDesktopSettingsOnLapdock()
+                    5 -> openPackageOnLapdock("jp.kirin.ethereal.window")
                 }
                 true
             }
@@ -630,11 +644,37 @@ class DesktopOverlayService : Service() {
             }
             menu.add(0, 16, 5, if (isPinned) "ピン留めを外す" else "タスクバーにピン留め")
             setOnMenuItemClickListener { item ->
+                val state = lastState
+                val wa = state?.workArea ?: WorkAreaCalculator.compute(
+                    displayWidth = displayWidth,
+                    displayHeight = displayHeight,
+                    position = DesktopPrefs.taskbarPosition(this@DesktopOverlayService),
+                    taskbarSizePx = dpToPx(DesktopPrefs.taskbarSizeDp(this@DesktopOverlayService)),
+                    autoHide = DesktopPrefs.taskbarAutoHide(this@DesktopOverlayService),
+                )
+                val tbPx = if (DesktopPrefs.titleBarEnabled(this@DesktopOverlayService)) {
+                    dpToPx(DesktopPrefs.titleBarHeightDp(this@DesktopOverlayService))
+                } else {
+                    0
+                }
+                val homePkg = DesktopPrefs.resolveActiveHomePackage(this@DesktopOverlayService)
                 when (item.itemId) {
-                    10 -> task?.let { client.requestSnapViaEtherealWindow(this@DesktopOverlayService, targetDisplayId, it.taskId, "LEFT") }
-                    11 -> task?.let { client.requestSnapViaEtherealWindow(this@DesktopOverlayService, targetDisplayId, it.taskId, "RIGHT") }
-                    12 -> task?.let { client.requestSnapViaEtherealWindow(this@DesktopOverlayService, targetDisplayId, it.taskId, "MAXIMIZE") }
-                    13 -> task?.let { ioExecutor.execute { client.minimizeTask(it.taskId) } }
+                    10 -> task?.let { t ->
+                        TitleBarDragPlanner.computeSnapBounds("LEFT", wa, tbPx)?.let { b ->
+                            ioExecutor.execute { client.focusTask(t.taskId); client.resizeTask(t.taskId, b) }
+                        }
+                    }
+                    11 -> task?.let { t ->
+                        TitleBarDragPlanner.computeSnapBounds("RIGHT", wa, tbPx)?.let { b ->
+                            ioExecutor.execute { client.focusTask(t.taskId); client.resizeTask(t.taskId, b) }
+                        }
+                    }
+                    12 -> task?.let { t ->
+                        TitleBarDragPlanner.computeSnapBounds("MAXIMIZE", wa, tbPx)?.let { b ->
+                            ioExecutor.execute { client.focusTask(t.taskId); client.resizeTask(t.taskId, b) }
+                        }
+                    }
+                    13 -> task?.let { ioExecutor.execute { client.minimizeTask(it.taskId, homePkg) } }
                     14 -> task?.let { ioExecutor.execute { client.closeTask(it.taskId) } }
                     15 -> ioExecutor.execute { client.launchApp(pkg, targetDisplayId) }
                     16 -> DesktopPrefs.togglePin(this@DesktopOverlayService, pkg)
@@ -755,7 +795,7 @@ class DesktopOverlayService : Service() {
         }
 
         val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this))
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
         val params = WindowManager.LayoutParams(
             dpToPx(320),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -764,14 +804,22 @@ class DesktopOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            if (pos == TaskbarPosition.BOTTOM) {
-                gravity = Gravity.BOTTOM or Gravity.START
-                x = dpToPx(8)
-                y = barPx + dpToPx(6)
-            } else {
-                gravity = Gravity.TOP or Gravity.START
-                x = barPx + dpToPx(6)
-                y = dpToPx(8)
+            when (pos) {
+                TaskbarPosition.BOTTOM -> {
+                    gravity = Gravity.BOTTOM or Gravity.START
+                    x = dpToPx(8)
+                    y = barPx + dpToPx(6)
+                }
+                TaskbarPosition.TOP -> {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = dpToPx(8)
+                    y = barPx + dpToPx(6)
+                }
+                TaskbarPosition.LEFT -> {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = barPx + dpToPx(6)
+                    y = dpToPx(8)
+                }
             }
         }
 

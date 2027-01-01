@@ -2,6 +2,7 @@ package dev.ethereal.lapdock
 
 enum class TaskbarPosition {
     BOTTOM,
+    TOP,
     LEFT,
 }
 
@@ -32,6 +33,7 @@ object WorkAreaCalculator {
         val bar = taskbarSizePx.coerceIn(0, minOf(w, h) / 3)
         return when (position) {
             TaskbarPosition.BOTTOM -> WorkAreaRect(0, 0, w, (h - bar).coerceAtLeast(1))
+            TaskbarPosition.TOP -> WorkAreaRect(0, bar.coerceAtMost(h - 1), w, h)
             TaskbarPosition.LEFT -> WorkAreaRect(bar.coerceAtMost(w - 1), 0, w, h)
         }
     }

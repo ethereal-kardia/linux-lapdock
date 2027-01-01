@@ -114,7 +114,16 @@ class LapdockWindowMgrClient(
     }.getOrDefault(false)
 
     fun focusTask(taskId: Int): Boolean = postTaskId("/task/focus", taskId)
-    fun minimizeTask(taskId: Int): Boolean = postTaskId("/task/minimize", taskId)
+
+    fun minimizeTask(taskId: Int, homePackage: String? = null): Boolean = runCatching {
+        val payload = JSONObject().put("taskId", taskId)
+        if (!homePackage.isNullOrBlank()) {
+            payload.put("homePackage", homePackage)
+        }
+        val body = request("POST", "/task/minimize", payload.toString()) ?: return false
+        JSONObject(body).optBoolean("ok", false)
+    }.getOrDefault(false)
+
     fun closeTask(taskId: Int): Boolean = postTaskId("/task/close", taskId)
 
     fun launchApp(packageName: String, displayId: Int, windowingMode: Int = 5): Boolean = runCatching {

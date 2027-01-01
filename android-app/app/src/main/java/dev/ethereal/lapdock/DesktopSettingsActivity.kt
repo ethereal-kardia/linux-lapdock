@@ -107,7 +107,8 @@ private fun DesktopSettingsScreen(
 ) {
     val context = LocalContext.current
     var position by remember { mutableStateOf(DesktopPrefs.taskbarPosition(context)) }
-    var taskbarSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarSizeDp(context)) }
+    var horizontalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarHorizontalSizeDp(context)) }
+    var verticalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarVerticalSizeDp(context)) }
     var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context)) }
     var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
     var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
@@ -155,18 +156,32 @@ private fun DesktopSettingsScreen(
                     position = TaskbarPosition.BOTTOM
                     DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.BOTTOM)
                 }
+                SelectChip("上 (横)", position == TaskbarPosition.TOP, accent) {
+                    position = TaskbarPosition.TOP
+                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.TOP)
+                }
                 SelectChip("左 (縦)", position == TaskbarPosition.LEFT, accent) {
                     position = TaskbarPosition.LEFT
                     DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.LEFT)
                 }
             }
 
-            Text("サイズ (dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Text("横バー高さ (下/上, dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(44, 52, 60).forEach { dp ->
-                    SelectChip("${dp}dp", taskbarSizeDp == dp, accent) {
-                        taskbarSizeDp = dp
-                        DesktopPrefs.setTaskbarSizeDp(context, dp)
+                    SelectChip("${dp}dp", horizontalSizeDp == dp, accent) {
+                        horizontalSizeDp = dp
+                        DesktopPrefs.setTaskbarHorizontalSizeDp(context, dp)
+                    }
+                }
+            }
+
+            Text("縦バー幅 (左, dp)", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(56, 64, 72).forEach { dp ->
+                    SelectChip("${dp}dp", verticalSizeDp == dp, accent) {
+                        verticalSizeDp = dp
+                        DesktopPrefs.setTaskbarVerticalSizeDp(context, dp)
                     }
                 }
             }
