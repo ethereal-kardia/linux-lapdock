@@ -3,7 +3,20 @@
   <core>
     <decoration>client</decoration>
   </core>
-  <keyboard/>
+  <keyboard>
+    <keybind key="W-Left">
+      <action name="Execute" command="/opt/linux-lapdock/lapdock-snap-key.sh LEFT"/>
+    </keybind>
+    <keybind key="W-Right">
+      <action name="Execute" command="/opt/linux-lapdock/lapdock-snap-key.sh RIGHT"/>
+    </keybind>
+    <keybind key="W-Up">
+      <action name="Execute" command="/opt/linux-lapdock/lapdock-snap-key.sh UP"/>
+    </keybind>
+    <keybind key="W-Down">
+      <action name="Execute" command="/opt/linux-lapdock/lapdock-snap-key.sh DOWN"/>
+    </keybind>
+  </keyboard>
   <libinput>
     <device category="touchpad">
       <tap>yes</tap>

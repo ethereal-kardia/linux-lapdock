@@ -229,6 +229,49 @@ class TitleBarOverlayManager(
         savedRestoreBounds.clear()
     }
 
+    fun snapTaskByKeyboard(
+        task: DesktopTask,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+        action: String,
+        homePackage: String?,
+    ) {
+        val isMax = TitleBarDragPlanner.isMaximized(task.bounds, workArea, titleBarHeightPx)
+        when (action.uppercase()) {
+            "LEFT", "RIGHT" -> {
+                val target = TitleBarDragPlanner.computeSnapBounds(action.uppercase(), workArea, titleBarHeightPx) ?: return
+                ioExecutor.execute {
+                    client.focusTask(task.taskId)
+                    client.resizeTask(task.taskId, target)
+                }
+            }
+            "UP", "MAXIMIZE" -> {
+                if (!isMax) {
+                    savedRestoreBounds[task.taskId] = task.bounds
+                }
+                val target = TitleBarDragPlanner.computeSnapBounds("MAXIMIZE", workArea, titleBarHeightPx) ?: return
+                ioExecutor.execute {
+                    client.focusTask(task.taskId)
+                    client.resizeTask(task.taskId, target)
+                }
+            }
+            "DOWN" -> {
+                if (isMax) {
+                    val target = savedRestoreBounds.remove(task.taskId)
+                        ?: TitleBarDragPlanner.computeDefaultRestoreBounds(workArea, titleBarHeightPx)
+                    ioExecutor.execute {
+                        client.focusTask(task.taskId)
+                        client.resizeTask(task.taskId, target)
+                    }
+                } else {
+                    ioExecutor.execute {
+                        client.minimizeTask(task.taskId, homePackage)
+                    }
+                }
+            }
+        }
+    }
+
     private fun performSnap(taskId: Int, entry: BarEntry, action: String) {
         val targetBounds = if (action == "RESTORE") {
             savedRestoreBounds.remove(taskId)

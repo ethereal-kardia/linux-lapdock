@@ -53,6 +53,7 @@ class DesktopOverlayService : Service() {
         const val EXTRA_DISPLAY_ID = "display_id"
         const val ACTION_TOGGLE_START_MENU = "dev.ethereal.lapdock.ACTION_TOGGLE_START_MENU"
         const val ACTION_CYCLE_TASK = "dev.ethereal.lapdock.ACTION_CYCLE_TASK"
+        const val ACTION_SNAP_FOCUSED_TASK = "dev.ethereal.lapdock.ACTION_SNAP_FOCUSED_TASK"
     }
 
     private data class LauncherApp(
@@ -103,6 +104,10 @@ class DesktopOverlayService : Service() {
                     val reverse = intent.getBooleanExtra("reverse", false)
                     mainHandler.post { cycleFocusedTask(reverse) }
                 }
+                ACTION_SNAP_FOCUSED_TASK -> {
+                    val action = intent.getStringExtra("action") ?: return
+                    mainHandler.post { snapFocusedTask(action) }
+                }
             }
         }
     }
@@ -150,6 +155,7 @@ class DesktopOverlayService : Service() {
             val sysFilter = IntentFilter().apply {
                 addAction(ACTION_TOGGLE_START_MENU)
                 addAction(ACTION_CYCLE_TASK)
+                addAction(ACTION_SNAP_FOCUSED_TASK)
             }
             ContextCompat.registerReceiver(
                 this,
@@ -846,6 +852,29 @@ class DesktopOverlayService : Service() {
         ioExecutor.execute {
             client.launchApp(homePkg, targetDisplayId, windowingMode = 1)
         }
+    }
+
+    private fun snapFocusedTask(action: String) {
+        val state = lastState ?: return
+        val activeHomePkg = DesktopPrefs.resolveActiveHomePackage(this)
+        val focusedTask = state.tasks.firstOrNull { it.taskId == state.focusedTaskId }
+            ?: state.tasks.firstOrNull()
+            ?: return
+        if (!activeHomePkg.isNullOrEmpty() && focusedTask.packageName == activeHomePkg) {
+            return
+        }
+        val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
+            dpToPx(DesktopPrefs.titleBarHeightDp(this))
+        } else {
+            0
+        }
+        titleBarManager?.snapTaskByKeyboard(
+            task = focusedTask,
+            workArea = state.workArea,
+            titleBarHeightPx = titleBarPx,
+            action = action,
+            homePackage = activeHomePkg,
+        )
     }
 
     private fun cycleFocusedTask(reverse: Boolean) {
