@@ -628,34 +628,37 @@ class TitleBarOverlayManager(
             }
         }
 
-        fun addBtn(symbol: String, textColor: Int, onClick: () -> Unit) {
+        fun addBtn(symbol: String, textColor: Int, widthDp: Int = 28, onClick: () -> Unit) {
             val btn = TextView(displayContext).apply {
                 text = symbol
                 textSize = 13f
                 setTextColor(textColor)
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.MATCH_PARENT)
+                layoutParams = LinearLayout.LayoutParams(dp(widthDp), ViewGroup.LayoutParams.MATCH_PARENT)
                 setOnClickListener { onClick() }
             }
             root.addView(btn)
         }
 
         val btnColor = Color.parseColor("#CBD5DF")
-        addBtn("◧", btnColor) {
-            val cur = TitleBarDragPlanner.detectSnapState(
-                entry.lastTaskBounds,
-                entry.lastWorkArea,
-                entry.lastTitleBarHeightPx,
-            )
-            performSnap(task.taskId, entry, TitleBarDragPlanner.nextButtonSnapAction(cur, "LEFT"))
+        val quarterBtnColor = Color.parseColor("#9FB8CC")
+        addBtn("◧", btnColor, widthDp = 24) {
+            performSnap(task.taskId, entry, "LEFT")
         }
-        addBtn("◨", btnColor) {
-            val cur = TitleBarDragPlanner.detectSnapState(
-                entry.lastTaskBounds,
-                entry.lastWorkArea,
-                entry.lastTitleBarHeightPx,
-            )
-            performSnap(task.taskId, entry, TitleBarDragPlanner.nextButtonSnapAction(cur, "RIGHT"))
+        addBtn("◨", btnColor, widthDp = 24) {
+            performSnap(task.taskId, entry, "RIGHT")
+        }
+        addBtn("◰", quarterBtnColor, widthDp = 24) {
+            performSnap(task.taskId, entry, "TOP_LEFT")
+        }
+        addBtn("◱", quarterBtnColor, widthDp = 24) {
+            performSnap(task.taskId, entry, "BOTTOM_LEFT")
+        }
+        addBtn("◳", quarterBtnColor, widthDp = 24) {
+            performSnap(task.taskId, entry, "TOP_RIGHT")
+        }
+        addBtn("◲", quarterBtnColor, widthDp = 24) {
+            performSnap(task.taskId, entry, "BOTTOM_RIGHT")
         }
         addBtn("—", btnColor) {
             val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
