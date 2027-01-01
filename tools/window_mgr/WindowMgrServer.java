@@ -187,6 +187,12 @@ public final class WindowMgrServer {
                     + ",\"workArea\":{\"left\":" + l + ",\"top\":" + t + ",\"right\":" + r + ",\"bottom\":" + b + "}"
                     + ",\"titleBarHeightPx\":" + titleBarHeightPx + "}";
         }
+        if ("POST".equals(method) && "/settings/overlay-on-settings".equals(path)) {
+            boolean enabled = !body.contains("\"enabled\":false") && !body.contains("\"enabled\": false");
+            String val = enabled ? "1" : "0";
+            String out = runCmd("settings", "put", "secure", "secure_overlay_settings", val);
+            return "{\"ok\":true,\"enabled\":" + enabled + ",\"output\":\"" + esc(out.trim()) + "\"}";
+        }
         if ("POST".equals(method) && "/display/freeform".equals(path)) {
             int did = jsonInt(body, "displayId", -1);
             if (did < 0) did = inspectDisplay(-1).displayId;

@@ -268,8 +268,10 @@ class DesktopOverlayService : Service() {
             taskbarSizePx = barPx,
             autoHide = autoHide,
         )
+        val allowOnSettings = DesktopPrefs.allowOverlayOnSettings(this)
         ioExecutor.execute {
             client.postWorkArea(targetDisplayId, workArea, titleBarPx)
+            client.setAllowOverlayOnSettings(allowOnSettings)
         }
 
         val isHorizontal = pos != TaskbarPosition.LEFT

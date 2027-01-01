@@ -101,6 +101,12 @@ class LapdockWindowMgrClient(
         JSONObject(body).optBoolean("ok", false)
     }.getOrDefault(false)
 
+    fun setAllowOverlayOnSettings(enabled: Boolean): Boolean = runCatching {
+        val payload = JSONObject().put("enabled", enabled).toString()
+        val body = request("POST", "/settings/overlay-on-settings", payload) ?: return false
+        JSONObject(body).optBoolean("ok", false)
+    }.getOrDefault(false)
+
     fun resizeTask(taskId: Int, bounds: WorkAreaRect): Boolean = runCatching {
         val payload = JSONObject()
             .put("taskId", taskId)

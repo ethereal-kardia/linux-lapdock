@@ -110,6 +110,7 @@ private fun DesktopSettingsScreen(
     var horizontalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarHorizontalSizeDp(context)) }
     var verticalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarVerticalSizeDp(context)) }
     var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context)) }
+    var allowOverlayOnSettings by remember { mutableStateOf(DesktopPrefs.allowOverlayOnSettings(context)) }
     var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
     var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
     var homeMode by remember { mutableStateOf(DesktopPrefs.homeAppMode(context)) }
@@ -197,6 +198,21 @@ private fun DesktopSettingsScreen(
                     onCheckedChange = {
                         autoHide = it
                         DesktopPrefs.setTaskbarAutoHide(context, it)
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("設定アプリでも表示 (推奨)", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = allowOverlayOnSettings,
+                    onCheckedChange = {
+                        allowOverlayOnSettings = it
+                        DesktopPrefs.setAllowOverlayOnSettings(context, it)
                     },
                 )
             }

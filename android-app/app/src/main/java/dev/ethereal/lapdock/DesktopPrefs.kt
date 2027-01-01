@@ -22,6 +22,7 @@ object DesktopPrefs {
     private const val KEY_TASKBAR_HORIZONTAL_SIZE_DP = "taskbar_horizontal_size_dp"
     private const val KEY_TASKBAR_VERTICAL_SIZE_DP = "taskbar_vertical_size_dp"
     private const val KEY_TASKBAR_AUTO_HIDE = "taskbar_auto_hide"
+    private const val KEY_ALLOW_OVERLAY_ON_SETTINGS = "allow_overlay_on_settings"
     private const val KEY_TITLE_BAR_ENABLED = "title_bar_enabled"
     private const val KEY_TITLE_BAR_HEIGHT_DP = "title_bar_height_dp"
     private const val KEY_PINNED_PACKAGES = "pinned_packages"
@@ -84,6 +85,14 @@ object DesktopPrefs {
 
     fun setTaskbarAutoHide(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_TASKBAR_AUTO_HIDE, enabled).apply()
+        notifyChanged(context)
+    }
+
+    fun allowOverlayOnSettings(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ALLOW_OVERLAY_ON_SETTINGS, true)
+
+    fun setAllowOverlayOnSettings(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ALLOW_OVERLAY_ON_SETTINGS, enabled).apply()
         notifyChanged(context)
     }
 
