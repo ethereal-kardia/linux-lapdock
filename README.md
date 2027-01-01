@@ -5,7 +5,7 @@ ThinkPad (Ubuntu ベアメタル、例: ThinkPad P1 Gen 4 / tpg1) を、**USB-C 
 - **映像**: `scrcpy --new-display` により独立仮想ディスプレイを生成し、`labwc` 上でフルスクリーン表示
 - **入力**: `scrcpy` UHID（内蔵キーボード & TrackPoint / タッチパッド）および外部 Bluetooth マウスの仮想ディスプレイ自動紐付け
 - **デスクトップ UI**: Android アプリ `EtherealLapdock`（`DesktopOverlayService`）と `WindowMgrServer` によるタスクバー・タイトルバー・Recents・`Win+矢印` スナップ
-- **本体画面制御 (EtherealWindow 統合)**: Display 0 の画面回転ガード（`RotationOverlayService` + クイック設定タイル + 再起動時自動復帰）および物理キーボードによる左右分割スナップ・最大化（`WindowSnapAccessibilityService`、仮想ディスプレイフォーカス時は自動スルー）
+- **本体画面制御 (旧 EtherealWindow を統合・廃止済み)**: Display 0 の画面回転ガード（`RotationOverlayService` + クイック設定タイル + 再起動時自動復帰）および物理キーボードによる左右分割スナップ・最大化（`WindowSnapAccessibilityService`、仮想ディスプレイフォーカス時は自動スルー）
 
 ## アーキテクチャ
 
