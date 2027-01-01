@@ -293,9 +293,11 @@ class DesktopOverlayService : Service() {
             autoHide = autoHide,
         )
         val allowOnSettings = DesktopPrefs.allowOverlayOnSettings(this)
+        val naturalScroll = DesktopPrefs.touchpadNaturalScroll(this)
         ioExecutor.execute {
             client.postWorkArea(targetDisplayId, workArea, titleBarPx)
             client.setAllowOverlayOnSettings(allowOnSettings)
+            client.setHostNaturalScroll(naturalScroll)
         }
 
         val isHorizontal = pos != TaskbarPosition.LEFT

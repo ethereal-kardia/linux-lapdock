@@ -28,6 +28,7 @@ object DesktopPrefs {
     private const val KEY_TASKBAR_TOOLBAR_LENGTH_DP = "taskbar_toolbar_length_dp"
     private const val KEY_TASKBAR_LOCKED = "taskbar_locked"
     private const val KEY_ALLOW_OVERLAY_ON_SETTINGS = "allow_overlay_on_settings"
+    private const val KEY_TOUCHPAD_NATURAL_SCROLL = "touchpad_natural_scroll"
     private const val KEY_TITLE_BAR_ENABLED = "title_bar_enabled"
     private const val KEY_TITLE_BAR_HEIGHT_DP = "title_bar_height_dp"
     private const val KEY_TITLE_BAR_BUTTONS = "title_bar_buttons"
@@ -145,6 +146,14 @@ object DesktopPrefs {
 
     fun setAllowOverlayOnSettings(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ALLOW_OVERLAY_ON_SETTINGS, enabled).apply()
+        notifyChanged(context)
+    }
+
+    fun touchpadNaturalScroll(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TOUCHPAD_NATURAL_SCROLL, false)
+
+    fun setTouchpadNaturalScroll(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TOUCHPAD_NATURAL_SCROLL, enabled).apply()
         notifyChanged(context)
     }
 

@@ -116,6 +116,7 @@ private fun DesktopSettingsScreen(
     var toolbarLengthDp by remember { mutableIntStateOf(DesktopPrefs.taskbarToolbarLengthDp(context)) }
     var taskbarLocked by remember { mutableStateOf(DesktopPrefs.taskbarLocked(context)) }
     var allowOverlayOnSettings by remember { mutableStateOf(DesktopPrefs.allowOverlayOnSettings(context)) }
+    var touchpadNaturalScroll by remember { mutableStateOf(DesktopPrefs.touchpadNaturalScroll(context)) }
     var titleBarEnabled by remember { mutableStateOf(DesktopPrefs.titleBarEnabled(context)) }
     var titleBarHeightDp by remember { mutableIntStateOf(DesktopPrefs.titleBarHeightDp(context)) }
     var titleBarButtons by remember { mutableStateOf(DesktopPrefs.titleBarButtons(context)) }
@@ -299,6 +300,21 @@ private fun DesktopSettingsScreen(
                     onCheckedChange = {
                         allowOverlayOnSettings = it
                         DesktopPrefs.setAllowOverlayOnSettings(context, it)
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("タッチパッド: スクロール方向反転 (ナチュラル)", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = touchpadNaturalScroll,
+                    onCheckedChange = {
+                        touchpadNaturalScroll = it
+                        DesktopPrefs.setTouchpadNaturalScroll(context, it)
                     },
                 )
             }

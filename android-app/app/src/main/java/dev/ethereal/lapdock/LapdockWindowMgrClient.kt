@@ -30,6 +30,7 @@ data class DesktopState(
 
 class LapdockWindowMgrClient(
     private val baseUrl: String = "http://127.0.0.1:27190",
+    private val hostBaseUrl: String = "http://127.0.0.1:27191",
 ) {
     companion object {
         const val ACTION_ETH_WINDOW_SNAP = "jp.kirin.ethereal.window.ACTION_SNAP_TASK"
@@ -107,6 +108,12 @@ class LapdockWindowMgrClient(
         JSONObject(body).optBoolean("ok", false)
     }.getOrDefault(false)
 
+    fun setHostNaturalScroll(enabled: Boolean): Boolean = runCatching {
+        val payload = JSONObject().put("naturalScroll", enabled).toString()
+        val body = requestUrl("POST", "$hostBaseUrl/host/settings", payload) ?: return false
+        JSONObject(body).optBoolean("ok", false)
+    }.getOrDefault(false)
+
     fun resizeTask(taskId: Int, bounds: WorkAreaRect): Boolean = runCatching {
         val payload = JSONObject()
             .put("taskId", taskId)
@@ -163,8 +170,11 @@ class LapdockWindowMgrClient(
         JSONObject(body).optBoolean("ok", false)
     }.getOrDefault(false)
 
-    private fun request(method: String, path: String, jsonBody: String?): String? {
-        val conn = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+    private fun request(method: String, path: String, jsonBody: String?): String? =
+        requestUrl(method, baseUrl + path, jsonBody)
+
+    private fun requestUrl(method: String, fullUrl: String, jsonBody: String?): String? {
+        val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 400
             readTimeout = 800
