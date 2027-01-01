@@ -313,4 +313,35 @@ class TitleBarLayoutTest {
         assertEquals("BOTTOM_RIGHT", TitleBarDragPlanner.nextButtonSnapAction("TOP_RIGHT", "RIGHT"))
         assertEquals("RIGHT", TitleBarDragPlanner.nextButtonSnapAction("BOTTOM_RIGHT", "RIGHT"))
     }
+
+    @Test
+    fun dragDrop_quarterSnappedWindow_autoRestoresWithGrabRatioAndOffset() {
+        val workArea = WorkAreaRect(96, 0, 3840, 2400)
+        val topLeftBounds = TitleBarDragPlanner.computeSnapBounds("TOP_LEFT", workArea, 48)!!
+        val savedRestore = WorkAreaRect(300, 300, 1500, 1300) // 1200x1000
+        val outcome = TitleBarDragPlanner.planDrop(
+            dropX = 1200,
+            dropY = 600,
+            startBounds = topLeftBounds,
+            dx = 600,
+            dy = 580,
+            workArea = workArea,
+            titleBarHeightPx = 48,
+            restoreBounds = savedRestore,
+            grabRatioX = 0.25f,
+            grabOffsetY = 10,
+        )
+        assertEquals(
+            DragDropOutcome.Move(WorkAreaRect(900, 638, 2100, 1638)),
+            outcome,
+        )
+    }
+
+    @Test
+    fun clampToWorkArea_preventsOverlapWithLeftTaskbar() {
+        val workArea = WorkAreaRect(96, 0, 3840, 2400)
+        val overlapping = WorkAreaRect(41, 41, 997, 1065)
+        val clamped = TitleBarDragPlanner.clampToWorkArea(overlapping, workArea, 48)
+        assertEquals(WorkAreaRect(96, 48, 1052, 1072), clamped)
+    }
 }

@@ -69,6 +69,8 @@ object TitleBarDragPlanner {
         titleBarHeightPx: Int,
         edgeThresholdPx: Int = 48,
         restoreBounds: WorkAreaRect? = null,
+        grabRatioX: Float = 0.5f,
+        grabOffsetY: Int = titleBarHeightPx.coerceAtLeast(0) / 2,
     ): DragDropOutcome {
         val cornerZone = (workArea.height / 4).coerceAtLeast(160)
         if (dropX <= workArea.left + edgeThresholdPx) {
@@ -89,16 +91,19 @@ object TitleBarDragPlanner {
             return DragDropOutcome.Snap("MAXIMIZE")
         }
 
-        val safeTop = (workArea.top + titleBarHeightPx.coerceAtLeast(0)).coerceAtMost(workArea.bottom - 1)
+        val tb = titleBarHeightPx.coerceAtLeast(0)
+        val safeTop = (workArea.top + tb).coerceAtMost(workArea.bottom - 1)
         val maxH = (workArea.bottom - safeTop).coerceAtLeast(160)
-        if (isMaximized(startBounds, workArea, titleBarHeightPx) ||
+        val snapped = detectSnapState(startBounds, workArea, titleBarHeightPx) != null ||
+            isMaximized(startBounds, workArea, titleBarHeightPx) ||
             isFullHeightSnapped(startBounds, workArea, titleBarHeightPx)
-        ) {
+        if (snapped) {
             val base = restoreBounds ?: computeDefaultRestoreBounds(workArea, titleBarHeightPx)
             val w = base.width.coerceAtMost(workArea.width).coerceAtLeast(240)
             val h = base.height.coerceAtMost(maxH).coerceAtLeast(160)
-            val newLeft = (dropX - w / 2).coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
-            val newTop = (dropY + titleBarHeightPx.coerceAtLeast(0) / 2).coerceIn(safeTop, (workArea.bottom - h).coerceAtLeast(safeTop))
+            val ratio = grabRatioX.coerceIn(0.05f, 0.95f)
+            val newLeft = (dropX - (w * ratio).toInt()).coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
+            val newTop = (dropY - grabOffsetY + tb).coerceIn(safeTop, (workArea.bottom - h).coerceAtLeast(safeTop))
             return DragDropOutcome.Move(WorkAreaRect(newLeft, newTop, newLeft + w, newTop + h))
         }
 
@@ -108,6 +113,21 @@ object TitleBarDragPlanner {
         val newLeft = (startBounds.left + dx).coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
         val newTop = (startBounds.top + dy).coerceIn(safeTop, (workArea.bottom - h).coerceAtLeast(safeTop))
         return DragDropOutcome.Move(WorkAreaRect(newLeft, newTop, newLeft + w, newTop + h))
+    }
+
+    fun clampToWorkArea(
+        bounds: WorkAreaRect,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+    ): WorkAreaRect {
+        val tb = titleBarHeightPx.coerceAtLeast(0)
+        val safeTop = (workArea.top + tb).coerceAtMost(workArea.bottom - 1)
+        val maxH = (workArea.bottom - safeTop).coerceAtLeast(160)
+        val w = bounds.width.coerceAtMost(workArea.width).coerceAtLeast(240)
+        val h = bounds.height.coerceAtMost(maxH).coerceAtLeast(160)
+        val left = bounds.left.coerceIn(workArea.left, (workArea.right - w).coerceAtLeast(workArea.left))
+        val top = bounds.top.coerceIn(safeTop, (workArea.bottom - h).coerceAtLeast(safeTop))
+        return WorkAreaRect(left, top, left + w, top + h)
     }
 
     fun isMaximized(bounds: WorkAreaRect, workArea: WorkAreaRect, titleBarHeightPx: Int, tolerancePx: Int = 48): Boolean {
@@ -347,8 +367,9 @@ class TitleBarOverlayManager(
                 }
             }
             "RESTORE" -> {
-                val target = savedRestoreBounds.remove(task.taskId)
+                val rawTarget = savedRestoreBounds.remove(task.taskId)
                     ?: TitleBarDragPlanner.computeDefaultRestoreBounds(workArea, titleBarHeightPx)
+                val target = TitleBarDragPlanner.clampToWorkArea(rawTarget, workArea, titleBarHeightPx)
                 ioExecutor.execute {
                     client.focusTask(task.taskId)
                     client.resizeTask(task.taskId, target)
@@ -369,11 +390,16 @@ class TitleBarOverlayManager(
 
     private fun performSnap(taskId: Int, entry: BarEntry, action: String) {
         val targetBounds = if (action == "RESTORE") {
-            savedRestoreBounds.remove(taskId)
+            val rawTarget = savedRestoreBounds.remove(taskId)
                 ?: TitleBarDragPlanner.computeDefaultRestoreBounds(
                     entry.lastWorkArea,
                     entry.lastTitleBarHeightPx,
                 )
+            TitleBarDragPlanner.clampToWorkArea(
+                rawTarget,
+                entry.lastWorkArea,
+                entry.lastTitleBarHeightPx,
+            )
         } else {
             val currentState = TitleBarDragPlanner.detectSnapState(
                 entry.lastTaskBounds,
@@ -456,6 +482,10 @@ class TitleBarOverlayManager(
         var downRawY = 0f
         var startBarRect = rect
         var startTaskBounds = task.bounds
+        var dragWasSnapped = false
+        var dragGrabRatioX = 0.5f
+        var dragGrabOffsetY = titleBarHeightPx / 2
+        var dragPreviewWidth = rect.width
 
         dragArea.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -464,6 +494,32 @@ class TitleBarOverlayManager(
                     downRawY = event.rawY
                     startBarRect = entry.lastRect
                     startTaskBounds = entry.lastTaskBounds
+                    dragWasSnapped = TitleBarDragPlanner.detectSnapState(
+                        startTaskBounds,
+                        entry.lastWorkArea,
+                        entry.lastTitleBarHeightPx,
+                    ) != null || TitleBarDragPlanner.isMaximized(
+                        startTaskBounds,
+                        entry.lastWorkArea,
+                        entry.lastTitleBarHeightPx,
+                    ) || TitleBarDragPlanner.isFullHeightSnapped(
+                        startTaskBounds,
+                        entry.lastWorkArea,
+                        entry.lastTitleBarHeightPx,
+                    )
+                    dragGrabRatioX = if (startBarRect.width > 0) {
+                        ((downRawX - startBarRect.left) / startBarRect.width.toFloat()).coerceIn(0.05f, 0.95f)
+                    } else {
+                        0.5f
+                    }
+                    dragGrabOffsetY = (downRawY - startBarRect.top).toInt().coerceIn(0, startBarRect.height.coerceAtLeast(1))
+                    dragPreviewWidth = if (dragWasSnapped) {
+                        val base = savedRestoreBounds[task.taskId]
+                            ?: TitleBarDragPlanner.computeDefaultRestoreBounds(entry.lastWorkArea, entry.lastTitleBarHeightPx)
+                        base.width.coerceAtMost(entry.lastWorkArea.width).coerceAtLeast(240)
+                    } else {
+                        startBarRect.width
+                    }
                     entry.isDragging = false
                     true
                 }
@@ -475,11 +531,22 @@ class TitleBarOverlayManager(
                         entry.isDragging = true
                     }
                     if (entry.isDragging) {
+                        val previewLeft = if (dragWasSnapped) {
+                            (event.rawX.toInt() - (dragPreviewWidth * dragGrabRatioX).toInt())
+                                .coerceIn(entry.lastWorkArea.left, (entry.lastWorkArea.right - dragPreviewWidth).coerceAtLeast(entry.lastWorkArea.left))
+                        } else {
+                            startBarRect.left + dx
+                        }
+                        val previewTop = if (dragWasSnapped) {
+                            (event.rawY.toInt() - dragGrabOffsetY).coerceAtLeast(entry.lastWorkArea.top)
+                        } else {
+                            startBarRect.top + dy
+                        }
                         val previewRect = WorkAreaRect(
-                            left = startBarRect.left + dx,
-                            top = startBarRect.top + dy,
-                            right = startBarRect.left + dx + startBarRect.width,
-                            bottom = startBarRect.top + dy + startBarRect.height,
+                            left = previewLeft,
+                            top = previewTop,
+                            right = previewLeft + dragPreviewWidth,
+                            bottom = previewTop + startBarRect.height,
                         )
                         runCatching { windowManager.updateViewLayout(root, buildLayoutParams(previewRect)) }
                         entry.lastRect = previewRect
@@ -501,15 +568,6 @@ class TitleBarOverlayManager(
                     val dy = (event.rawY - downRawY).toInt()
                     if (entry.isDragging) {
                         entry.isDragging = false
-                        val wasSnapped = TitleBarDragPlanner.isMaximized(
-                            startTaskBounds,
-                            entry.lastWorkArea,
-                            entry.lastTitleBarHeightPx,
-                        ) || TitleBarDragPlanner.isFullHeightSnapped(
-                            startTaskBounds,
-                            entry.lastWorkArea,
-                            entry.lastTitleBarHeightPx,
-                        )
                         val outcome = TitleBarDragPlanner.planDrop(
                             dropX = event.rawX.toInt(),
                             dropY = event.rawY.toInt(),
@@ -518,16 +576,30 @@ class TitleBarOverlayManager(
                             dy = dy,
                             workArea = entry.lastWorkArea,
                             titleBarHeightPx = entry.lastTitleBarHeightPx,
-                            restoreBounds = if (wasSnapped) savedRestoreBounds[task.taskId] else null,
+                            restoreBounds = if (dragWasSnapped) savedRestoreBounds[task.taskId] else null,
+                            grabRatioX = dragGrabRatioX,
+                            grabOffsetY = dragGrabOffsetY,
                         )
                         when (outcome) {
                             is DragDropOutcome.Snap -> {
                                 performSnap(task.taskId, entry, outcome.action)
                             }
                             is DragDropOutcome.Move -> {
-                                if (wasSnapped) {
+                                if (dragWasSnapped) {
                                     savedRestoreBounds.remove(task.taskId)
                                 }
+                                val targetBarRect = TitleBarLayout.computeBarRect(
+                                    taskBounds = outcome.newBounds,
+                                    workArea = entry.lastWorkArea,
+                                    titleBarHeightPx = entry.lastTitleBarHeightPx,
+                                    windowingMode = 5,
+                                    visible = true,
+                                )
+                                if (targetBarRect != null) {
+                                    runCatching { windowManager.updateViewLayout(root, buildLayoutParams(targetBarRect)) }
+                                    entry.lastRect = targetBarRect
+                                }
+                                entry.lastTaskBounds = outcome.newBounds
                                 ioExecutor.execute {
                                     client.focusTask(task.taskId)
                                     client.resizeTask(task.taskId, outcome.newBounds)
