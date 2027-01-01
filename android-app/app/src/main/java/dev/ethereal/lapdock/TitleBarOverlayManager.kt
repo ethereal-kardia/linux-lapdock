@@ -51,6 +51,16 @@ object TitleBarLayout {
         }
         return false
     }
+
+    fun isWithinTolerance(
+        a: WorkAreaRect,
+        b: WorkAreaRect,
+        tolerancePx: Int = 48,
+    ): Boolean =
+        abs(a.left - b.left) <= tolerancePx &&
+            abs(a.top - b.top) <= tolerancePx &&
+            abs(a.right - b.right) <= tolerancePx &&
+            abs(a.bottom - b.bottom) <= tolerancePx
 }
 
 sealed class DragDropOutcome {
@@ -274,16 +284,21 @@ class TitleBarOverlayManager(
         var lastFocused: Boolean,
         var isDragging: Boolean = false,
         var lastTapMs: Long = 0L,
+        var optimisticBounds: WorkAreaRect? = null,
+        var optimisticUntilMs: Long = 0L,
     )
 
     private val entries = LinkedHashMap<Int, BarEntry>()
     private val savedRestoreBounds = HashMap<Int, WorkAreaRect>()
+    private val suppressedUntilMs = HashMap<Int, Long>()
 
     fun update(state: DesktopState?, enabled: Boolean, titleBarHeightPx: Int) {
         if (!enabled || state == null || titleBarHeightPx <= 0) {
             clear()
             return
         }
+        val now = SystemClock.uptimeMillis()
+        suppressedUntilMs.entries.removeIf { it.value <= now }
         val activeIds = HashSet<Int>()
         val existingTaskIds = state.tasks.mapTo(HashSet()) { it.taskId }
         savedRestoreBounds.keys.retainAll(existingTaskIds)
@@ -293,6 +308,9 @@ class TitleBarOverlayManager(
         for (task in state.tasks) {
             if (!homePkg.isNullOrEmpty() && task.packageName == homePkg) {
                 break
+            }
+            if ((suppressedUntilMs[task.taskId] ?: 0L) > now) {
+                continue
             }
             val barRect = TitleBarLayout.computeBarRect(
                 taskBounds = task.bounds,
@@ -320,13 +338,20 @@ class TitleBarOverlayManager(
                     entries[task.taskId] = created
                 }
             } else {
-                existing.lastTaskBounds = task.bounds
                 existing.lastWorkArea = state.workArea
                 existing.lastTitleBarHeightPx = titleBarHeightPx
-                if (!existing.isDragging && existing.lastRect != barRect) {
-                    val lp = buildLayoutParams(barRect)
-                    runCatching { windowManager.updateViewLayout(existing.view, lp) }
-                    existing.lastRect = barRect
+                val optBounds = existing.optimisticBounds
+                val holdOptimistic = optBounds != null && existing.optimisticUntilMs > now &&
+                    !TitleBarLayout.isWithinTolerance(task.bounds, optBounds)
+                if (!holdOptimistic) {
+                    existing.optimisticBounds = null
+                    existing.optimisticUntilMs = 0L
+                    existing.lastTaskBounds = task.bounds
+                    if (!existing.isDragging && existing.lastRect != barRect) {
+                        val lp = buildLayoutParams(barRect)
+                        runCatching { windowManager.updateViewLayout(existing.view, lp) }
+                        existing.lastRect = barRect
+                    }
                 }
                 if (existing.lastFocused != task.focused) {
                     applyFocusStyle(existing.view, existing.titleView, task.focused)
@@ -353,6 +378,36 @@ class TitleBarOverlayManager(
     fun clear() {
         invalidateBars()
         savedRestoreBounds.clear()
+        suppressedUntilMs.clear()
+    }
+
+    private fun applyOptimisticMove(
+        entry: BarEntry,
+        targetBounds: WorkAreaRect,
+        workArea: WorkAreaRect,
+        titleBarHeightPx: Int,
+    ) {
+        val targetBarRect = TitleBarLayout.computeBarRect(
+            taskBounds = targetBounds,
+            workArea = workArea,
+            titleBarHeightPx = titleBarHeightPx,
+            windowingMode = 5,
+            visible = true,
+        )
+        if (targetBarRect != null) {
+            runCatching { windowManager.updateViewLayout(entry.view, buildLayoutParams(targetBarRect)) }
+            entry.lastRect = targetBarRect
+        }
+        entry.lastTaskBounds = targetBounds
+        entry.optimisticBounds = targetBounds
+        entry.optimisticUntilMs = SystemClock.uptimeMillis() + 850L
+    }
+
+    private fun suppressBar(taskId: Int, durationMs: Long = 700L) {
+        suppressedUntilMs[taskId] = SystemClock.uptimeMillis() + durationMs
+        entries.remove(taskId)?.let { entry ->
+            runCatching { windowManager.removeView(entry.view) }
+        }
     }
 
     fun snapTaskByKeyboard(
@@ -362,10 +417,12 @@ class TitleBarOverlayManager(
         action: String,
         homePackage: String?,
     ) {
-        val currentState = TitleBarDragPlanner.detectSnapState(task.bounds, workArea, titleBarHeightPx)
+        val currentBounds = entries[task.taskId]?.lastTaskBounds ?: task.bounds
+        val currentState = TitleBarDragPlanner.detectSnapState(currentBounds, workArea, titleBarHeightPx)
         val resolved = TitleBarDragPlanner.resolveKeyboardSnapAction(currentState, action) ?: return
         when (resolved) {
             "MINIMIZE" -> {
+                suppressBar(task.taskId)
                 ioExecutor.execute {
                     client.minimizeTask(task.taskId, homePackage)
                 }
@@ -374,6 +431,7 @@ class TitleBarOverlayManager(
                 val rawTarget = savedRestoreBounds.remove(task.taskId)
                     ?: TitleBarDragPlanner.computeDefaultRestoreBounds(workArea, titleBarHeightPx)
                 val target = TitleBarDragPlanner.clampToWorkArea(rawTarget, workArea, titleBarHeightPx)
+                entries[task.taskId]?.let { applyOptimisticMove(it, target, workArea, titleBarHeightPx) }
                 ioExecutor.execute {
                     client.focusTask(task.taskId)
                     client.resizeTask(task.taskId, target)
@@ -381,9 +439,10 @@ class TitleBarOverlayManager(
             }
             else -> {
                 if (currentState == null) {
-                    savedRestoreBounds[task.taskId] = task.bounds
+                    savedRestoreBounds[task.taskId] = currentBounds
                 }
                 val target = TitleBarDragPlanner.computeSnapBounds(resolved, workArea, titleBarHeightPx) ?: return
+                entries[task.taskId]?.let { applyOptimisticMove(it, target, workArea, titleBarHeightPx) }
                 ioExecutor.execute {
                     client.focusTask(task.taskId)
                     client.resizeTask(task.taskId, target)
@@ -420,6 +479,7 @@ class TitleBarOverlayManager(
             )
         } ?: return
 
+        applyOptimisticMove(entry, targetBounds, entry.lastWorkArea, entry.lastTitleBarHeightPx)
         ioExecutor.execute {
             client.focusTask(taskId)
             client.resizeTask(taskId, targetBounds)
@@ -592,18 +652,12 @@ class TitleBarOverlayManager(
                                 if (dragWasSnapped) {
                                     savedRestoreBounds.remove(task.taskId)
                                 }
-                                val targetBarRect = TitleBarLayout.computeBarRect(
-                                    taskBounds = outcome.newBounds,
+                                applyOptimisticMove(
+                                    entry = entry,
+                                    targetBounds = outcome.newBounds,
                                     workArea = entry.lastWorkArea,
                                     titleBarHeightPx = entry.lastTitleBarHeightPx,
-                                    windowingMode = 5,
-                                    visible = true,
                                 )
-                                if (targetBarRect != null) {
-                                    runCatching { windowManager.updateViewLayout(root, buildLayoutParams(targetBarRect)) }
-                                    entry.lastRect = targetBarRect
-                                }
-                                entry.lastTaskBounds = outcome.newBounds
                                 ioExecutor.execute {
                                     client.focusTask(task.taskId)
                                     client.resizeTask(task.taskId, outcome.newBounds)
@@ -668,6 +722,7 @@ class TitleBarOverlayManager(
                     performSnap(task.taskId, entry, "BOTTOM_RIGHT")
                 }
                 TitleBarButton.MINIMIZE -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
+                    suppressBar(task.taskId)
                     val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
                     ioExecutor.execute { client.minimizeTask(task.taskId, homePkg) }
                 }
@@ -680,6 +735,7 @@ class TitleBarOverlayManager(
                     performSnap(task.taskId, entry, if (isMax) "RESTORE" else "MAXIMIZE")
                 }
                 TitleBarButton.CLOSE -> addBtn(button.symbol, closeBtnColor, widthDp = button.defaultWidthDp) {
+                    suppressBar(task.taskId)
                     ioExecutor.execute { client.closeTask(task.taskId) }
                 }
             }

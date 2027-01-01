@@ -344,4 +344,11 @@ class TitleBarLayoutTest {
         val clamped = TitleBarDragPlanner.clampToWorkArea(overlapping, workArea, 48)
         assertEquals(WorkAreaRect(96, 48, 1052, 1072), clamped)
     }
+
+    @Test
+    fun isWithinTolerance_detectsMatchingAndDivergentBounds() {
+        val target = WorkAreaRect(0, 48, 1920, 2400)
+        assertEquals(true, TitleBarLayout.isWithinTolerance(WorkAreaRect(4, 52, 1916, 2396), target))
+        assertEquals(false, TitleBarLayout.isWithinTolerance(WorkAreaRect(500, 300, 1700, 1500), target))
+    }
 }
