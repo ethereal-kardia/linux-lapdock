@@ -31,7 +31,7 @@ class LapdockWindowMgrClient(
     private val hostBaseUrl: String = "http://127.0.0.1:27191",
 ) {
     fun fetchState(displayId: Int = -1): DesktopState? = runCatching {
-        val path = if (displayId > 0) "/state?displayId=$displayId" else "/state"
+        val path = if (displayId >= 0) "/state?displayId=$displayId" else "/state"
         val body = request("GET", path, null) ?: return null
         val json = JSONObject(body)
         if (!json.optBoolean("ok", false)) return null
@@ -122,10 +122,13 @@ class LapdockWindowMgrClient(
 
     fun focusTask(taskId: Int): Boolean = postTaskId("/task/focus", taskId)
 
-    fun minimizeTask(taskId: Int, homePackage: String? = null): Boolean = runCatching {
+    fun minimizeTask(taskId: Int, homePackage: String? = null, displayId: Int = -1): Boolean = runCatching {
         val payload = JSONObject().put("taskId", taskId)
         if (!homePackage.isNullOrBlank()) {
             payload.put("homePackage", homePackage)
+        }
+        if (displayId >= 0) {
+            payload.put("displayId", displayId)
         }
         val body = request("POST", "/task/minimize", payload.toString()) ?: return false
         JSONObject(body).optBoolean("ok", false)

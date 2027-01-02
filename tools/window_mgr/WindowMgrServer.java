@@ -21,15 +21,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class WindowMgrServer {
-    private static volatile int workDisplayId = -1;
-    private static volatile int workLeft = 0;
-    private static volatile int workTop = 0;
-    private static volatile int workRight = 0;
-    private static volatile int workBottom = 0;
-    private static volatile int titleBarHeightPx = 48;
+    // displayId -> {left, top, right, bottom, titleBarHeightPx}
+    private static final java.util.Map<Integer, int[]> WORK_AREAS = new java.util.HashMap<>();
+    private static final int DEFAULT_TITLE_BAR_HEIGHT_PX = 48;
 
     private static final Pattern DISPLAY_SCRCPY_RE = Pattern.compile(
             "Display\\s+(\\d+)\\s+name=\"scrcpy\".*bounds=\\[0,0\\]\\[(\\d+),(\\d+)\\]");
+    private static final Pattern DISPLAY_ANY_RE = Pattern.compile(
+            "Display\\s+(\\d+)\\s+name=\"[^\"]*\".*bounds=\\[0,0\\]\\[(\\d+),(\\d+)\\]");
     private static final Pattern ANY_DISPLAY_RE = Pattern.compile(
             "[├└]─\\s+Display\\s+(\\d+)\\s+");
     private static final Pattern TASK_RE = Pattern.compile(
@@ -153,9 +152,16 @@ public final class WindowMgrServer {
         if ("GET".equals(method) && "/state".equals(path)) {
             int reqDisplayId = queryInt(query, "displayId", -1);
             DisplayState st = inspectDisplay(reqDisplayId);
-            int wl = workLeft, wt = workTop, wr = workRight, wb = workBottom;
-            if (wr <= wl || wb <= wt || (workDisplayId > 0 && st.displayId > 0 && workDisplayId != st.displayId)) {
-                wl = 0; wt = 0; wr = st.width; wb = st.height;
+            int wl, wt, wr, wb, tbh;
+            synchronized (WORK_AREAS) {
+                int[] wa = WORK_AREAS.get(st.displayId);
+                if (wa == null || wa[2] <= wa[0] || wa[3] <= wa[1]) {
+                    wl = 0; wt = 0; wr = st.width; wb = st.height;
+                    tbh = DEFAULT_TITLE_BAR_HEIGHT_PX;
+                } else {
+                    wl = wa[0]; wt = wa[1]; wr = wa[2]; wb = wa[3];
+                    tbh = wa[4];
+                }
             }
             StringBuilder sb = new StringBuilder(1024);
             sb.append("{\"ok\":true,\"displayId\":").append(st.displayId)
@@ -165,7 +171,7 @@ public final class WindowMgrServer {
               .append(",\"top\":").append(wt)
               .append(",\"right\":").append(wr)
               .append(",\"bottom\":").append(wb).append("}")
-              .append(",\"titleBarHeightPx\":").append(titleBarHeightPx)
+              .append(",\"titleBarHeightPx\":").append(tbh)
               .append(",\"focusedTaskId\":").append(st.focusedTaskId)
               .append(",\"tasks\":[");
             for (int i = 0; i < st.tasks.size(); i++) {
@@ -191,16 +197,13 @@ public final class WindowMgrServer {
             int t = jsonInt(body, "top", 0);
             int r = jsonInt(body, "right", 0);
             int b = jsonInt(body, "bottom", 0);
-            int tbh = jsonInt(body, "titleBarHeightPx", titleBarHeightPx);
-            workDisplayId = did;
-            workLeft = l;
-            workTop = t;
-            workRight = r;
-            workBottom = b;
-            titleBarHeightPx = Math.max(0, tbh);
+            int tbh = Math.max(0, jsonInt(body, "titleBarHeightPx", DEFAULT_TITLE_BAR_HEIGHT_PX));
+            synchronized (WORK_AREAS) {
+                WORK_AREAS.put(did, new int[]{l, t, r, b, tbh});
+            }
             return "{\"ok\":true,\"displayId\":" + did
                     + ",\"workArea\":{\"left\":" + l + ",\"top\":" + t + ",\"right\":" + r + ",\"bottom\":" + b + "}"
-                    + ",\"titleBarHeightPx\":" + titleBarHeightPx + "}";
+                    + ",\"titleBarHeightPx\":" + tbh + "}";
         }
         if ("POST".equals(method) && "/settings/overlay-on-settings".equals(path)) {
             boolean enabled = !body.contains("\"enabled\":false") && !body.contains("\"enabled\": false");
@@ -248,7 +251,8 @@ public final class WindowMgrServer {
             int taskId = jsonInt(body, "taskId", -1);
             if (taskId < 0) return "{\"ok\":false,\"error\":\"invalid taskId\"}";
             String homePkg = jsonString(body, "homePackage", "");
-            DisplayState st = inspectDisplay(-1);
+            int displayId = jsonInt(body, "displayId", -1);
+            DisplayState st = inspectDisplay(displayId >= 0 ? displayId : -1);
             if (!homePkg.isEmpty()) {
                 int homeIdx = -1;
                 int targetIdx = -1;
@@ -300,7 +304,7 @@ public final class WindowMgrServer {
                     return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"focus_other\",\"focusedTaskId\":" + otherId + "}";
                 }
             }
-            if (st.displayId > 0) {
+            if (st.displayId >= 0) {
                 runCmd("input", "-d", String.valueOf(st.displayId), "keyevent", "KEYCODE_HOME");
                 return "{\"ok\":true,\"taskId\":" + taskId + ",\"mode\":\"display_home\",\"displayId\":" + st.displayId + "}";
             }
@@ -373,9 +377,14 @@ public final class WindowMgrServer {
             try {
                 DisplayState st = inspectDisplay(did);
                 if (st.displayId < 0) continue;
-                int wl = workLeft, wt = workTop, wr = workRight, wb = workBottom;
-                if (wr <= wl || wb <= wt || (workDisplayId > 0 && workDisplayId != st.displayId)) {
-                    wl = 0; wt = 0; wr = st.width; wb = st.height;
+                int wl, wt, wr, wb;
+                synchronized (WORK_AREAS) {
+                    int[] wa = WORK_AREAS.get(did);
+                    if (wa == null || wa[2] <= wa[0] || wa[3] <= wa[1]) {
+                        wl = 0; wt = 0; wr = st.width; wb = st.height;
+                    } else {
+                        wl = wa[0]; wt = wa[1]; wr = wa[2]; wb = wa[3];
+                    }
                 }
                 for (TaskInfo t : st.tasks) {
                     if (pkg.equals(t.packageName)) {
@@ -401,7 +410,7 @@ public final class WindowMgrServer {
         int bestW = 3840;
         int bestH = 2400;
         for (int i = 0; i < lines.length; i++) {
-            Matcher m = DISPLAY_SCRCPY_RE.matcher(lines[i]);
+            Matcher m = reqDisplayId >= 0 ? DISPLAY_ANY_RE.matcher(lines[i]) : DISPLAY_SCRCPY_RE.matcher(lines[i]);
             if (m.find()) {
                 int id = Integer.parseInt(m.group(1));
                 if (reqDisplayId >= 0 ? (id == reqDisplayId) : (id > bestId)) {
@@ -449,16 +458,52 @@ public final class WindowMgrServer {
                 }
             }
         }
-        boolean first = true;
-        for (TaskInfo ti : byId.values()) {
-            if (first) {
-                ti.focused = true;
-                st.focusedTaskId = ti.taskId;
-                first = false;
+        String activitiesDump = runCmd("dumpsys", "activity", "activities");
+        int focusedId = parseFocusedTaskIdForDisplay(activitiesDump, bestId);
+        if (focusedId > 0) {
+            st.focusedTaskId = focusedId;
+            for (TaskInfo ti : byId.values()) {
+                ti.focused = (ti.taskId == focusedId);
+                st.tasks.add(ti);
             }
-            st.tasks.add(ti);
+        } else {
+            boolean first = true;
+            for (TaskInfo ti : byId.values()) {
+                if (first) {
+                    ti.focused = true;
+                    st.focusedTaskId = ti.taskId;
+                    first = false;
+                }
+                st.tasks.add(ti);
+            }
         }
         return st;
+    }
+
+    private static final Pattern TOP_RESUMED_TASK_RE = Pattern.compile(
+            "topResumedActivity=ActivityRecord\\{[^}]*\\st(\\d+)\\}");
+
+    // dumpsys activity activities の Display #<displayId> セクションから topResumedActivity のタスク ID を求める
+    private static int parseFocusedTaskIdForDisplay(String activitiesDump, int displayId) {
+        String[] lines = activitiesDump.split("\\r?\\n");
+        boolean inSection = false;
+        for (String ln : lines) {
+            String trimmed = ln.trim();
+            if (!inSection) {
+                if (trimmed.startsWith("Display #" + displayId + " (")) {
+                    inSection = true;
+                }
+                continue;
+            }
+            if (trimmed.startsWith("Display #")) {
+                break;
+            }
+            Matcher m = TOP_RESUMED_TASK_RE.matcher(ln);
+            if (m.find()) {
+                return Integer.parseInt(m.group(1));
+            }
+        }
+        return -1;
     }
 
     private static final Pattern FOCUSED_DISPLAY_RE = Pattern.compile("FocusedDisplayId:\\s*(\\d+)");

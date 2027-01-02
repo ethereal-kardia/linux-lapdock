@@ -19,6 +19,7 @@ flowchart LR
 
 - **USB 接続のみ（USB テザリング不要）**: USB-C ケーブルを接続するだけで `linux-lapdock-scrcpy.service` が ADB 端末を自動検出し、独立仮想ディスプレイとデスクトップ UI を立ち上げます。
 - **ウィンドウ管理**: `WindowMgrServer`（ポート 27190）と `DesktopOverlayService` が連携し、タスクバー（上下左右配置）・タイトルバードラッグ/最大化/最小化・Recents パネル・`labwc` 直結の `Win+矢印` / `Win+Tab` ショートカットを提供します。
+- **メイン画面にもタスクバー**: 設定の「メイン画面にもタスクバーを表示」を ON にすると、ラップドック接続中もスマホ本体のメイン画面 (Display 0) にタスクバー・タイトルバー・スタートメニューを表示します（`MainDisplayOverlayService` / `:mainoverlay` プロセス。配置・サイズ・自動隠蔽はメイン画面専用の設定で、ラップドック側とは独立）。
 - **給電保護**: USB-C PD が非給電状態になった場合は `power_role=source` の自動復旧を試みます。
 
 ## 主なファイル構成

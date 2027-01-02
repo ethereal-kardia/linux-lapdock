@@ -39,6 +39,11 @@ object DesktopPrefs {
     private const val KEY_TASKBAR_LINKS = "taskbar_links"
     private const val KEY_LINK_OPENER_PACKAGE = "taskbar_link_opener_package"
     private const val KEY_TASKBAR_TOOLBARS = "taskbar_toolbars"
+    private const val KEY_MAIN_DISPLAY_OVERLAY = "main_display_overlay"
+    private const val KEY_MAIN_TASKBAR_POS = "main_taskbar_position"
+    private const val KEY_MAIN_TASKBAR_HORIZONTAL_SIZE_DP = "main_taskbar_horizontal_size_dp"
+    private const val KEY_MAIN_TASKBAR_VERTICAL_SIZE_DP = "main_taskbar_vertical_size_dp"
+    private const val KEY_MAIN_TASKBAR_AUTO_HIDE = "main_taskbar_auto_hide"
 
     const val ACTION_PREFS_CHANGED = "dev.ethereal.lapdock.ACTION_DESKTOP_PREFS_CHANGED"
 
@@ -50,36 +55,47 @@ object DesktopPrefs {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    fun taskbarPosition(context: Context): TaskbarPosition {
-        val raw = prefs(context).getString(KEY_TASKBAR_POS, TaskbarPosition.BOTTOM.name)
+    fun taskbarPosition(context: Context, mainDisplay: Boolean = false): TaskbarPosition {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_POS else KEY_TASKBAR_POS
+        val raw = prefs(context).getString(key, TaskbarPosition.BOTTOM.name)
         return runCatching { TaskbarPosition.valueOf(raw ?: TaskbarPosition.BOTTOM.name) }
             .getOrDefault(TaskbarPosition.BOTTOM)
     }
 
-    fun setTaskbarPosition(context: Context, pos: TaskbarPosition) {
-        prefs(context).edit().putString(KEY_TASKBAR_POS, pos.name).apply()
+    fun setTaskbarPosition(context: Context, pos: TaskbarPosition, mainDisplay: Boolean = false) {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_POS else KEY_TASKBAR_POS
+        prefs(context).edit().putString(key, pos.name).apply()
         notifyChanged(context)
     }
 
-    fun taskbarHorizontalSizeDp(context: Context): Int {
+    fun taskbarHorizontalSizeDp(context: Context, mainDisplay: Boolean = false): Int {
+        if (mainDisplay) {
+            return TaskbarLayoutModel.clampHorizontalSizeDp(
+                prefs(context).getInt(KEY_MAIN_TASKBAR_HORIZONTAL_SIZE_DP, 52)
+            )
+        }
         val sp = prefs(context)
         val fallback = if (sp.contains(KEY_TASKBAR_SIZE_DP)) sp.getInt(KEY_TASKBAR_SIZE_DP, 52) else 52
         return TaskbarLayoutModel.clampHorizontalSizeDp(sp.getInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, fallback))
     }
 
-    fun setTaskbarHorizontalSizeDp(context: Context, dp: Int) {
+    fun setTaskbarHorizontalSizeDp(context: Context, dp: Int, mainDisplay: Boolean = false) {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_HORIZONTAL_SIZE_DP else KEY_TASKBAR_HORIZONTAL_SIZE_DP
         prefs(context).edit()
-            .putInt(KEY_TASKBAR_HORIZONTAL_SIZE_DP, TaskbarLayoutModel.clampHorizontalSizeDp(dp))
+            .putInt(key, TaskbarLayoutModel.clampHorizontalSizeDp(dp))
             .apply()
         notifyChanged(context)
     }
 
-    fun taskbarVerticalSizeDp(context: Context): Int =
-        TaskbarLayoutModel.clampVerticalSizeDp(prefs(context).getInt(KEY_TASKBAR_VERTICAL_SIZE_DP, 64))
+    fun taskbarVerticalSizeDp(context: Context, mainDisplay: Boolean = false): Int {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_VERTICAL_SIZE_DP else KEY_TASKBAR_VERTICAL_SIZE_DP
+        return TaskbarLayoutModel.clampVerticalSizeDp(prefs(context).getInt(key, 64))
+    }
 
-    fun setTaskbarVerticalSizeDp(context: Context, dp: Int) {
+    fun setTaskbarVerticalSizeDp(context: Context, dp: Int, mainDisplay: Boolean = false) {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_VERTICAL_SIZE_DP else KEY_TASKBAR_VERTICAL_SIZE_DP
         prefs(context).edit()
-            .putInt(KEY_TASKBAR_VERTICAL_SIZE_DP, TaskbarLayoutModel.clampVerticalSizeDp(dp))
+            .putInt(key, TaskbarLayoutModel.clampVerticalSizeDp(dp))
             .apply()
         notifyChanged(context)
     }
@@ -126,22 +142,38 @@ object DesktopPrefs {
         notifyChanged(context)
     }
 
-    fun taskbarSizeDp(context: Context, pos: TaskbarPosition = taskbarPosition(context)): Int =
-        if (pos == TaskbarPosition.LEFT) taskbarVerticalSizeDp(context) else taskbarHorizontalSizeDp(context)
+    fun taskbarSizeDp(
+        context: Context,
+        pos: TaskbarPosition = taskbarPosition(context),
+        mainDisplay: Boolean = false,
+    ): Int =
+        if (pos == TaskbarPosition.LEFT) taskbarVerticalSizeDp(context, mainDisplay)
+        else taskbarHorizontalSizeDp(context, mainDisplay)
 
-    fun setTaskbarSizeDp(context: Context, dp: Int) {
-        if (taskbarPosition(context) == TaskbarPosition.LEFT) {
-            setTaskbarVerticalSizeDp(context, dp)
+    fun setTaskbarSizeDp(context: Context, dp: Int, mainDisplay: Boolean = false) {
+        if (taskbarPosition(context, mainDisplay) == TaskbarPosition.LEFT) {
+            setTaskbarVerticalSizeDp(context, dp, mainDisplay)
         } else {
-            setTaskbarHorizontalSizeDp(context, dp)
+            setTaskbarHorizontalSizeDp(context, dp, mainDisplay)
         }
     }
 
-    fun taskbarAutoHide(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_TASKBAR_AUTO_HIDE, false)
+    fun taskbarAutoHide(context: Context, mainDisplay: Boolean = false): Boolean {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_AUTO_HIDE else KEY_TASKBAR_AUTO_HIDE
+        return prefs(context).getBoolean(key, false)
+    }
 
-    fun setTaskbarAutoHide(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_TASKBAR_AUTO_HIDE, enabled).apply()
+    fun setTaskbarAutoHide(context: Context, enabled: Boolean, mainDisplay: Boolean = false) {
+        val key = if (mainDisplay) KEY_MAIN_TASKBAR_AUTO_HIDE else KEY_TASKBAR_AUTO_HIDE
+        prefs(context).edit().putBoolean(key, enabled).apply()
+        notifyChanged(context)
+    }
+
+    fun mainDisplayOverlay(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MAIN_DISPLAY_OVERLAY, false)
+
+    fun setMainDisplayOverlay(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MAIN_DISPLAY_OVERLAY, enabled).apply()
         notifyChanged(context)
     }
 

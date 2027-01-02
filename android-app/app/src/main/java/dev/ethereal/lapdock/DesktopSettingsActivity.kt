@@ -52,16 +52,18 @@ class DesktopSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val launchDisplayId = intent.getIntExtra("display_id", display?.displayId ?: 0)
+        val mainDisplay = intent.getBooleanExtra("main_display", false)
         setContent {
             MaterialTheme {
                 Surface(color = background, modifier = Modifier.fillMaxSize()) {
                     DesktopSettingsScreen(
                         launchDisplayId = launchDisplayId,
+                        mainDisplay = mainDisplay,
                         card = card,
                         accent = accent,
                         onOpenWindowControl = { openWindowControlSettings(launchDisplayId) },
                         onOpenOverlayPermission = { openOverlayPermission() },
-                        onRestartOverlay = { restartDesktopOverlay(launchDisplayId) },
+                        onRestartOverlay = { restartDesktopOverlay(launchDisplayId, mainDisplay) },
                         onClose = { finish() },
                     )
                 }
@@ -90,7 +92,11 @@ class DesktopSettingsActivity : ComponentActivity() {
         runCatching { startActivity(intent) }
     }
 
-    private fun restartDesktopOverlay(displayId: Int) {
+    private fun restartDesktopOverlay(displayId: Int, mainDisplay: Boolean) {
+        if (mainDisplay) {
+            MainDisplayOverlayService.sync(this)
+            return
+        }
         val intent = Intent().apply {
             setClassName(packageName, "dev.ethereal.lapdock.DesktopOverlayService")
             if (displayId > 0) putExtra("display_id", displayId)
@@ -102,6 +108,7 @@ class DesktopSettingsActivity : ComponentActivity() {
 @Composable
 private fun DesktopSettingsScreen(
     launchDisplayId: Int,
+    mainDisplay: Boolean,
     card: Color,
     accent: Color,
     onOpenWindowControl: () -> Unit,
@@ -110,10 +117,10 @@ private fun DesktopSettingsScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    var position by remember { mutableStateOf(DesktopPrefs.taskbarPosition(context)) }
-    var horizontalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarHorizontalSizeDp(context)) }
-    var verticalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarVerticalSizeDp(context)) }
-    var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context)) }
+    var position by remember { mutableStateOf(DesktopPrefs.taskbarPosition(context, mainDisplay)) }
+    var horizontalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarHorizontalSizeDp(context, mainDisplay)) }
+    var verticalSizeDp by remember { mutableIntStateOf(DesktopPrefs.taskbarVerticalSizeDp(context, mainDisplay)) }
+    var autoHide by remember { mutableStateOf(DesktopPrefs.taskbarAutoHide(context, mainDisplay)) }
     var toolbarEnabled by remember { mutableStateOf(DesktopPrefs.taskbarToolbarEnabled(context)) }
     var showToolbarLabels by remember { mutableStateOf(DesktopPrefs.taskbarShowToolbarLabels(context)) }
     var showTaskLabels by remember { mutableStateOf(DesktopPrefs.taskbarShowTaskLabels(context)) }
@@ -126,6 +133,7 @@ private fun DesktopSettingsScreen(
     var titleBarButtons by remember { mutableStateOf(DesktopPrefs.titleBarButtons(context)) }
     var homeMode by remember { mutableStateOf(DesktopPrefs.homeAppMode(context)) }
     var customHomePkg by remember { mutableStateOf(DesktopPrefs.customHomePackage(context)) }
+    var mainOverlay by remember { mutableStateOf(DesktopPrefs.mainDisplayOverlay(context)) }
     val installedHomes = remember { DesktopPrefs.listInstalledHomeApps(context) }
     val phoneDefaultHome = remember { DesktopPrefs.resolvePhoneDefaultHomePackage(context) }
     val overlayAllowed = Settings.canDrawOverlays(context)
@@ -216,21 +224,51 @@ private fun DesktopSettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text("メイン画面", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("メイン画面にもタスクバーを表示", color = Color.White, fontSize = 15.sp)
+                Switch(
+                    checked = mainOverlay,
+                    onCheckedChange = {
+                        mainOverlay = it
+                        DesktopPrefs.setMainDisplayOverlay(context, it)
+                        MainDisplayOverlayService.sync(context)
+                    },
+                )
+            }
+            Text(
+                text = "ONにすると、ラップドック接続中もスマホ本体の画面にデスクトップUIを表示する。",
+                color = Color(0xFF8A97A3),
+                fontSize = 13.sp,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(card, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text("タスクバー (Windows 風)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
 
             Text("配置位置（変更すると即反映）", color = Color(0xFF8A97A3), fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SelectChip("下 (横)", position == TaskbarPosition.BOTTOM, accent) {
                     position = TaskbarPosition.BOTTOM
-                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.BOTTOM)
+                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.BOTTOM, mainDisplay)
                 }
                 SelectChip("上 (横)", position == TaskbarPosition.TOP, accent) {
                     position = TaskbarPosition.TOP
-                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.TOP)
+                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.TOP, mainDisplay)
                 }
                 SelectChip("左 (縦)", position == TaskbarPosition.LEFT, accent) {
                     position = TaskbarPosition.LEFT
-                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.LEFT)
+                    DesktopPrefs.setTaskbarPosition(context, TaskbarPosition.LEFT, mainDisplay)
                 }
             }
 
@@ -243,7 +281,7 @@ private fun DesktopSettingsScreen(
                 listOf(44, 52, 60, 72).forEach { dp ->
                     SelectChip("${dp}dp", horizontalSizeDp == dp, accent) {
                         horizontalSizeDp = dp
-                        DesktopPrefs.setTaskbarHorizontalSizeDp(context, dp)
+                        DesktopPrefs.setTaskbarHorizontalSizeDp(context, dp, mainDisplay)
                     }
                 }
             }
@@ -257,7 +295,7 @@ private fun DesktopSettingsScreen(
                 listOf(56, 64, 140, 200).forEach { dp ->
                     SelectChip("${dp}dp", verticalSizeDp == dp, accent) {
                         verticalSizeDp = dp
-                        DesktopPrefs.setTaskbarVerticalSizeDp(context, dp)
+                        DesktopPrefs.setTaskbarVerticalSizeDp(context, dp, mainDisplay)
                     }
                 }
             }
@@ -344,7 +382,7 @@ private fun DesktopSettingsScreen(
                     checked = autoHide,
                     onCheckedChange = {
                         autoHide = it
-                        DesktopPrefs.setTaskbarAutoHide(context, it)
+                        DesktopPrefs.setTaskbarAutoHide(context, it, mainDisplay)
                     },
                 )
             }

@@ -50,7 +50,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
-class DesktopOverlayService : Service() {
+open class DesktopOverlayService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "ethereal_desktop_overlay"
@@ -62,6 +62,18 @@ class DesktopOverlayService : Service() {
         const val ACTION_TOGGLE_RECENTS = "dev.ethereal.lapdock.ACTION_TOGGLE_RECENTS"
         const val ACTION_SHOW_NOTICE = "dev.ethereal.lapdock.ACTION_SHOW_NOTICE"
     }
+
+    protected open val isMainDisplayInstance: Boolean get() = false
+    protected open val notificationId: Int get() = NOTIF_ID
+
+    protected open fun resolveTargetDisplay(dm: DisplayManager, requestedDisplayId: Int): Display? =
+        if (requestedDisplayId > 0) {
+            dm.getDisplay(requestedDisplayId)
+        } else {
+            dm.displays
+                .filter { it.displayId != Display.DEFAULT_DISPLAY }
+                .maxByOrNull { it.displayId }
+        }
 
     private data class LauncherApp(
         val packageName: String,
@@ -118,13 +130,14 @@ class DesktopOverlayService : Service() {
     private val hideHudRunnable = Runnable { removeTaskSwitcherHud() }
     private val hideNoticeRunnable = Runnable { removeNoticeHud() }
     private val autoHideCollapseRunnable = Runnable {
-        if (DesktopPrefs.taskbarAutoHide(this) && startMenuView == null && recentsPanelView == null) {
+        if (prefTaskbarAutoHide() && startMenuView == null && recentsPanelView == null) {
             taskbarRoot?.visibility = View.GONE
         }
     }
 
     private val systemShortcutReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (isMainDisplayInstance) return
             when (intent?.action) {
                 ACTION_TOGGLE_START_MENU -> mainHandler.post { toggleStartMenu() }
                 ACTION_CYCLE_TASK -> {
@@ -148,6 +161,10 @@ class DesktopOverlayService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != DesktopPrefs.ACTION_PREFS_CHANGED) return
             mainHandler.post {
+                if (isMainDisplayInstance && !DesktopPrefs.mainDisplayOverlay(this@DesktopOverlayService)) {
+                    stopSelf()
+                    return@post
+                }
                 rebuildTaskbar()
                 titleBarManager?.invalidateBars()
                 lastState?.let { st ->
@@ -160,6 +177,7 @@ class DesktopOverlayService : Service() {
                     titleBarManager?.update(st, enabled, titleBarPx)
                 }
                 ensureHomeAppFullscreen(force = false)
+                if (!isMainDisplayInstance) MainDisplayOverlayService.sync(this@DesktopOverlayService)
             }
         }
     }
@@ -171,9 +189,9 @@ class DesktopOverlayService : Service() {
     }
 
     private fun computeCurrentWorkArea(): WorkAreaRect {
-        val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
-        val autoHide = DesktopPrefs.taskbarAutoHide(this)
+        val pos = prefTaskbarPosition()
+        val barPx = dpToPx(prefTaskbarSizeDp(pos))
+        val autoHide = prefTaskbarAutoHide()
         return WorkAreaCalculator.compute(
             displayWidth = displayWidth,
             displayHeight = displayHeight,
@@ -188,7 +206,7 @@ class DesktopOverlayService : Service() {
             if (!pollingActive) return
             ioExecutor.execute {
                 val raw = client.fetchState(targetDisplayId)
-                val st = if (raw != null && targetDisplayId > 0 && displayWidth > 0 && displayHeight > 0) {
+                val st = if (raw != null && targetDisplayId >= 0 && displayWidth > 0 && displayHeight > 0) {
                     val expectedWa = computeCurrentWorkArea()
                     val expectedTb = currentTitleBarPx()
                     if (raw.workArea != expectedWa || raw.titleBarHeightPx != expectedTb) {
@@ -212,7 +230,7 @@ class DesktopOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        startForeground(NOTIF_ID, buildNotification("Ethereal Desktop 待機中"))
+        startForeground(notificationId, buildNotification("Ethereal Desktop 待機中"))
         if (!prefsReceiverRegistered) {
             ContextCompat.registerReceiver(
                 this,
@@ -275,13 +293,7 @@ class DesktopOverlayService : Service() {
     private fun attachToVirtualDisplay(requestedDisplayId: Int) {
         if (!Settings.canDrawOverlays(this)) return
         val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
-        val display = if (requestedDisplayId > 0) {
-            dm.getDisplay(requestedDisplayId)
-        } else {
-            dm.displays
-                .filter { it.displayId != Display.DEFAULT_DISPLAY }
-                .maxByOrNull { it.displayId }
-        } ?: return
+        val display = resolveTargetDisplay(dm, requestedDisplayId) ?: return
 
         targetDisplayId = display.displayId
         val size = Point()
@@ -312,11 +324,30 @@ class DesktopOverlayService : Service() {
             pollingActive = true
             mainHandler.post(pollRunnable)
         }
+        // ラップドック側インスタンス起動時に、メイン画面オーバーレイ (トグルON) も立ち上げておく。
+        // MY_PACKAGE_REPLACED 等のブロードキャストからは背景起動制限で開始できないことがあるため。
+        if (!isMainDisplayInstance) MainDisplayOverlayService.sync(this)
     }
 
     private fun dpToPx(dp: Int): Int {
         val density = displayCtx?.resources?.displayMetrics?.density ?: resources.displayMetrics.density
         return (dp * density).toInt().coerceAtLeast(1)
+    }
+
+    private fun prefTaskbarPosition(): TaskbarPosition = DesktopPrefs.taskbarPosition(this, isMainDisplayInstance)
+    private fun prefTaskbarSizeDp(pos: TaskbarPosition): Int = DesktopPrefs.taskbarSizeDp(this, pos, isMainDisplayInstance)
+    private fun prefTaskbarAutoHide(): Boolean = DesktopPrefs.taskbarAutoHide(this, isMainDisplayInstance)
+    // ピン留めアプリ領域の最大長(px)。0 = 自動 (WRAP_CONTENT)。
+    // メイン画面では画面幅/高さの 45% を上限にする。上限が無いとピン留めが並んで
+    // 内容が画面幅を超え、中央寄せオフセットが負になって ⊞/❐ が左外へ切れる。
+    private fun prefToolbarLengthPx(): Int {
+        if (isMainDisplayInstance) {
+            val pos = prefTaskbarPosition()
+            val span = if (pos == TaskbarPosition.LEFT) displayHeight else displayWidth
+            return (span * 45 / 100).coerceAtLeast(dpToPx(96))
+        }
+        val dp = DesktopPrefs.taskbarToolbarLengthDp(this)
+        return if (dp > 0) dpToPx(dp) else 0
     }
 
     private fun rebuildTaskbar() {
@@ -329,9 +360,9 @@ class DesktopOverlayService : Service() {
         removeAutoHideTrigger()
         removeTaskbar()
 
-        val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
-        val autoHide = DesktopPrefs.taskbarAutoHide(this)
+        val pos = prefTaskbarPosition()
+        val barPx = dpToPx(prefTaskbarSizeDp(pos))
+        val autoHide = prefTaskbarAutoHide()
         val titleBarPx = if (DesktopPrefs.titleBarEnabled(this)) {
             dpToPx(DesktopPrefs.titleBarHeightDp(this))
         } else {
@@ -404,7 +435,7 @@ class DesktopOverlayService : Service() {
         root.addView(recentsBtn)
 
         val toolbarEnabledNow = DesktopPrefs.taskbarToolbarEnabled(this)
-        val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
+        val toolbarLengthPx = prefToolbarLengthPx()
         val toolbarBar = LinearLayout(ctx).apply {
             orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
@@ -412,13 +443,13 @@ class DesktopOverlayService : Service() {
         }
         toolbarBar.layoutParams = if (isHorizontal) {
             LinearLayout.LayoutParams(
-                if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else ViewGroup.LayoutParams.WRAP_CONTENT,
+                if (toolbarLengthPx > 0) toolbarLengthPx else ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         } else {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else ViewGroup.LayoutParams.WRAP_CONTENT,
+                if (toolbarLengthPx > 0) toolbarLengthPx else ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
         root.addView(toolbarBar)
@@ -674,7 +705,7 @@ class DesktopOverlayService : Service() {
     }
 
     private fun scheduleAutoHideCollapse() {
-        if (!DesktopPrefs.taskbarAutoHide(this)) return
+        if (!prefTaskbarAutoHide()) return
         mainHandler.removeCallbacks(autoHideCollapseRunnable)
         mainHandler.postDelayed(autoHideCollapseRunnable, 2500L)
     }
@@ -688,7 +719,7 @@ class DesktopOverlayService : Service() {
     ) {
         val density = displayCtx?.resources?.displayMetrics?.density ?: resources.displayMetrics.density
         var startCoord = 0f
-        var startSizeDp = DesktopPrefs.taskbarSizeDp(this, pos)
+        var startSizeDp = prefTaskbarSizeDp(pos)
         var liveSizeDp = startSizeDp
         var resizing = false
 
@@ -697,7 +728,7 @@ class DesktopOverlayService : Service() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startCoord = if (pos == TaskbarPosition.LEFT) event.rawX else event.rawY
-                    startSizeDp = DesktopPrefs.taskbarSizeDp(this, pos)
+                    startSizeDp = prefTaskbarSizeDp(pos)
                     liveSizeDp = startSizeDp
                     resizing = true
                     isDraggingTaskbar = true
@@ -727,7 +758,7 @@ class DesktopOverlayService : Service() {
                     isDraggingTaskbar = false
                     v.setBackgroundColor(Color.TRANSPARENT)
                     if (liveSizeDp != startSizeDp) {
-                        DesktopPrefs.setTaskbarSizeDp(this, liveSizeDp)
+                        DesktopPrefs.setTaskbarSizeDp(this, liveSizeDp, isMainDisplayInstance)
                     }
                     true
                 }
@@ -872,9 +903,9 @@ class DesktopOverlayService : Service() {
         manualTaskOrder = orderedRunningPkgs
         lastOrderedRunningPackages = orderedRunningPkgs
 
-        val pos = DesktopPrefs.taskbarPosition(this)
+        val pos = prefTaskbarPosition()
         val isHorizontal = pos != TaskbarPosition.LEFT
-        val barSizeDp = DesktopPrefs.taskbarSizeDp(this, pos)
+        val barSizeDp = prefTaskbarSizeDp(pos)
         val showToolbarLabels = TaskbarLayoutModel.shouldRenderLabel(
             DesktopPrefs.taskbarShowToolbarLabels(this),
             pos,
@@ -891,8 +922,7 @@ class DesktopOverlayService : Service() {
         if (toolbarEnabled) {
             val toolbar = toolbarContainer
             if (toolbar != null) {
-                val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
-                val maxToolbarPx = if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else 0
+                val maxToolbarPx = prefToolbarLengthPx()
                 val entries: List<ToolbarEntry> =
                     pinned.map { ToolbarEntry.App(it) } + toolbarLinks.map { ToolbarEntry.Link(it) }
                 val itemLengthsPx = entries.map {
@@ -937,7 +967,7 @@ class DesktopOverlayService : Service() {
                                     ioExecutor.execute {
                                         val runningTask = runningByPkg[pkg]
                                         if (runningTask != null) client.focusTask(runningTask.taskId)
-                                        else client.launchApp(pkg, targetDisplayId)
+                                        else launchAppOnTarget(pkg)
                                     }
                                 },
                                 onContextMenu = { v ->
@@ -1005,7 +1035,7 @@ class DesktopOverlayService : Service() {
                                     ioExecutor.execute {
                                         val runningTask = runningByPkg[pkg]
                                         if (runningTask != null) client.focusTask(runningTask.taskId)
-                                        else client.launchApp(pkg, targetDisplayId)
+                                        else launchAppOnTarget(pkg)
                                     }
                                 }
                                 is ToolbarEntry.Link -> openTaskbarLink(overflowEntry.link, v)
@@ -1055,8 +1085,8 @@ class DesktopOverlayService : Service() {
                     removeStartMenu()
                     ioExecutor.execute {
                         when {
-                            task == null -> client.launchApp(pkg, targetDisplayId)
-                            task.focused -> client.minimizeTask(task.taskId, activeHomePkg)
+                            task == null -> launchAppOnTarget(pkg)
+                            task.focused -> client.minimizeTask(task.taskId, activeHomePkg, targetDisplayId)
                             else -> client.focusTask(task.taskId)
                         }
                     }
@@ -1126,19 +1156,19 @@ class DesktopOverlayService : Service() {
         lastContextMenuShownMs = now
 
         val ctx = displayCtx ?: return
-        val pos = DesktopPrefs.taskbarPosition(this)
+        val pos = prefTaskbarPosition()
         val toolbarEnabled = DesktopPrefs.taskbarToolbarEnabled(this)
         val showToolbarLabels = DesktopPrefs.taskbarShowToolbarLabels(this)
         val showTaskLabels = DesktopPrefs.taskbarShowTaskLabels(this)
-        val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
+        val toolbarLengthPx = prefToolbarLengthPx()
         val locked = DesktopPrefs.taskbarLocked(this)
-        val autoHide = DesktopPrefs.taskbarAutoHide(this)
+        val autoHide = prefTaskbarAutoHide()
         val naturalScroll = DesktopPrefs.touchpadNaturalScroll(this)
         PopupMenu(ctx, anchor).apply {
             menu.add(0, 6, 0, if (toolbarEnabled) "✓ ツールバーを表示" else "ツールバーを表示")
             menu.add(0, 7, 1, if (showToolbarLabels) "✓ ツールバーのラベルを表示" else "ツールバーのラベルを表示")
             menu.add(0, 8, 2, if (showTaskLabels) "✓ タスクのラベルを表示" else "タスクのラベルを表示")
-            if (toolbarLengthDp > 0) menu.add(0, 9, 3, "ツールバー幅を自動フィットに戻す")
+            if (!isMainDisplayInstance && toolbarLengthPx > 0) menu.add(0, 9, 3, "ツールバー幅を自動フィットに戻す")
             menu.add(0, 10, 4, if (locked) "✓ タスクバーを固定 (ロック)" else "タスクバーを固定 (ロック)")
             menu.add(0, 11, 5, if (autoHide) "✓ タスクバーを自動的に隠す" else "タスクバーを自動的に隠す")
             menu.add(0, 12, 6, if (naturalScroll) "✓ タッチパッド: スクロール反転" else "タッチパッド: スクロール反転")
@@ -1150,9 +1180,9 @@ class DesktopOverlayService : Service() {
             setOnMenuItemClickListener { item ->
                 removeStartMenu()
                 when (item.itemId) {
-                    1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
-                    2 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.TOP)
-                    3 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.LEFT)
+                    1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM, isMainDisplayInstance)
+                    2 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.TOP, isMainDisplayInstance)
+                    3 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.LEFT, isMainDisplayInstance)
                     4 -> openDesktopSettingsOnLapdock()
                     5 -> openWindowControlOnLapdock()
                     6 -> DesktopPrefs.setTaskbarToolbarEnabled(this@DesktopOverlayService, !toolbarEnabled)
@@ -1162,7 +1192,7 @@ class DesktopOverlayService : Service() {
                         DesktopPrefs.setTaskbarToolbarLengthDp(this@DesktopOverlayService, 0)
                     }
                     10 -> DesktopPrefs.setTaskbarLocked(this@DesktopOverlayService, !locked)
-                    11 -> DesktopPrefs.setTaskbarAutoHide(this@DesktopOverlayService, !autoHide)
+                    11 -> DesktopPrefs.setTaskbarAutoHide(this@DesktopOverlayService, !autoHide, isMainDisplayInstance)
                     12 -> DesktopPrefs.setTouchpadNaturalScroll(this@DesktopOverlayService, !naturalScroll)
                 }
                 true
@@ -1207,9 +1237,9 @@ class DesktopOverlayService : Service() {
                             ioExecutor.execute { client.focusTask(t.taskId); client.resizeTask(t.taskId, b) }
                         }
                     }
-                    13 -> task?.let { ioExecutor.execute { client.minimizeTask(it.taskId, homePkg) } }
+                    13 -> task?.let { ioExecutor.execute { client.minimizeTask(it.taskId, homePkg, targetDisplayId) } }
                     14 -> task?.let { ioExecutor.execute { client.closeTask(it.taskId) } }
-                    15 -> ioExecutor.execute { client.launchApp(pkg, targetDisplayId) }
+                    15 -> ioExecutor.execute { launchAppOnTarget(pkg) }
                     16 -> DesktopPrefs.togglePin(this@DesktopOverlayService, pkg)
                     17 -> {
                         if (isToolbarItem || task == null) {
@@ -1276,7 +1306,7 @@ class DesktopOverlayService : Service() {
                 when (item.itemId) {
                     1 -> {
                         removeStartMenu()
-                        ioExecutor.execute { client.launchApp(app.packageName, targetDisplayId) }
+                        ioExecutor.execute { launchAppOnTarget(app.packageName) }
                     }
                     2 -> DesktopPrefs.togglePin(this@DesktopOverlayService, app.packageName)
                     3 -> {
@@ -1719,8 +1749,8 @@ class DesktopOverlayService : Service() {
             openTaskbarLink(folderLink, anchor)
         }
 
-        val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
+        val pos = prefTaskbarPosition()
+        val barPx = dpToPx(prefTaskbarSizeDp(pos))
         val params = WindowManager.LayoutParams(
             dpToPx(340),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -1771,7 +1801,7 @@ class DesktopOverlayService : Service() {
             scheduleAutoHideCollapse()
             return
         }
-        if (DesktopPrefs.taskbarAutoHide(this)) {
+        if (prefTaskbarAutoHide()) {
             mainHandler.removeCallbacks(autoHideCollapseRunnable)
             taskbarRoot?.visibility = View.VISIBLE
         }
@@ -1831,7 +1861,7 @@ class DesktopOverlayService : Service() {
                     setPadding(dpToPx(8), dpToPx(6), dpToPx(8), dpToPx(6))
                     setOnClickListener {
                         removeStartMenu()
-                        ioExecutor.execute { client.launchApp(app.packageName, targetDisplayId) }
+                        ioExecutor.execute { launchAppOnTarget(app.packageName) }
                     }
                 }
                 attachAppRowContextTrigger(row, app)
@@ -1864,7 +1894,7 @@ class DesktopOverlayService : Service() {
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ENTER) {
                 currentFiltered.firstOrNull()?.let { first ->
                     removeStartMenu()
-                    ioExecutor.execute { client.launchApp(first.packageName, targetDisplayId) }
+                    ioExecutor.execute { launchAppOnTarget(first.packageName) }
                 }
                 true
             } else if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ESCAPE) {
@@ -1875,8 +1905,8 @@ class DesktopOverlayService : Service() {
             }
         }
 
-        val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
+        val pos = prefTaskbarPosition()
+        val barPx = dpToPx(prefTaskbarSizeDp(pos))
         val params = WindowManager.LayoutParams(
             dpToPx(320),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -1929,6 +1959,20 @@ class DesktopOverlayService : Service() {
         runCatching {
             wm.addView(panel, params)
             startMenuView = panel
+        }
+    }
+
+    /**
+     * 対象ディスプレイでアプリを起動する。
+     * window_mgr が応答しない（スマホ単体でラップドック未接続など）場合は通常の startActivity にフォールバック。
+     * 既存の呼び出しと同じく ioExecutor のワーカースレッド上から呼ぶ前提。
+     */
+    private fun launchAppOnTarget(pkg: String, windowingMode: Int = 5) {
+        if (client.launchApp(pkg, targetDisplayId, windowingMode)) return
+        runCatching {
+            val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            (displayCtx ?: this).startActivity(intent)
         }
     }
 
@@ -2100,7 +2144,7 @@ class DesktopOverlayService : Service() {
             scheduleAutoHideCollapse()
             return
         }
-        if (DesktopPrefs.taskbarAutoHide(this)) {
+        if (prefTaskbarAutoHide()) {
             mainHandler.removeCallbacks(autoHideCollapseRunnable)
             taskbarRoot?.visibility = View.VISIBLE
         }
@@ -2270,8 +2314,8 @@ class DesktopOverlayService : Service() {
             }
         }
 
-        val pos = DesktopPrefs.taskbarPosition(this)
-        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
+        val pos = prefTaskbarPosition()
+        val barPx = dpToPx(prefTaskbarSizeDp(pos))
         val params = WindowManager.LayoutParams(
             dpToPx(380),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -2342,6 +2386,7 @@ class DesktopOverlayService : Service() {
         val intent = Intent(this, DesktopSettingsActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("display_id", targetDisplayId)
+            putExtra("main_display", isMainDisplayInstance)
         }
         val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
             ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()

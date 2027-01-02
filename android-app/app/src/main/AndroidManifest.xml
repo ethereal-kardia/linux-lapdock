@@ -61,6 +61,16 @@
         </service>
 
         <service
+            android:name=".MainDisplayOverlayService"
+            android:process=":mainoverlay"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Taskbar overlay on the phone main display for EtherealLapdock" />
+        </service>
+
+        <service
             android:name=".window.RotationOverlayService"
             android:exported="false"
             android:foregroundServiceType="specialUse">

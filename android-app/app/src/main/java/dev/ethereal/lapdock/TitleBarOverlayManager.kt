@@ -476,7 +476,7 @@ class TitleBarOverlayManager(
             "MINIMIZE" -> {
                 suppressBar(task.taskId)
                 ioExecutor.execute {
-                    client.minimizeTask(task.taskId, homePackage)
+                    client.minimizeTask(task.taskId, homePackage, displayId)
                 }
             }
             "RESTORE" -> {
@@ -810,7 +810,7 @@ class TitleBarOverlayManager(
                 TitleBarButton.MINIMIZE -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
                     suppressBar(task.taskId)
                     val homePkg = DesktopPrefs.resolveActiveHomePackage(serviceContext)
-                    ioExecutor.execute { client.minimizeTask(task.taskId, homePkg) }
+                    ioExecutor.execute { client.minimizeTask(task.taskId, homePkg, displayId) }
                 }
                 TitleBarButton.MAXIMIZE -> addBtn(button.symbol, btnColor, widthDp = button.defaultWidthDp) {
                     val isMax = TitleBarDragPlanner.isMaximized(
