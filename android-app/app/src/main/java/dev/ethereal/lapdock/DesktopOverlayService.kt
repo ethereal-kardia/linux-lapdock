@@ -39,6 +39,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import dev.ethereal.lapdock.window.RotationOverlayService
@@ -954,7 +955,7 @@ class DesktopOverlayService : Service() {
                                 itemCount = partition.visible.size,
                                 isHorizontal = isHorizontal,
                                 isLocked = { DesktopPrefs.taskbarLocked(this) },
-                                onClick = { openTaskbarLink(link) },
+                                onClick = { openTaskbarLink(link, item) },
                                 onContextMenu = { v -> showTaskbarLinkContextMenu(v, link) },
                                 onDragStateChanged = { dragging -> isDraggingTaskbar = dragging },
                                 onReorderDrop = { _, _ -> },
@@ -994,7 +995,7 @@ class DesktopOverlayService : Service() {
                                         else client.launchApp(pkg, targetDisplayId)
                                     }
                                 }
-                                is ToolbarEntry.Link -> openTaskbarLink(overflowEntry.link)
+                                is ToolbarEntry.Link -> openTaskbarLink(overflowEntry.link, v)
                             }
                         }
                     }
@@ -1287,7 +1288,7 @@ class DesktopOverlayService : Service() {
         runCatching { startActivity(intent, opts) }
     }
 
-    private fun openTaskbarLink(link: TaskbarLink) {
+    private fun openTaskbarLink(link: TaskbarLink, anchor: View? = null) {
         removeStartMenu()
         val uri = runCatching { Uri.parse(link.uri) }.getOrNull() ?: return
         val mime = when (link.kind) {
@@ -1308,7 +1309,53 @@ class DesktopOverlayService : Service() {
             val preferredIntent = Intent(baseIntent).apply { setPackage(preferred) }
             if (runCatching { startActivity(preferredIntent, opts) }.isSuccess) return
         }
-        runCatching { startActivity(baseIntent, opts) }
+        val defaultResolved = runCatching {
+            packageManager.resolveActivity(baseIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrNull()
+        val defaultPkg = defaultResolved?.activityInfo?.packageName
+        if (!defaultPkg.isNullOrEmpty() && defaultPkg != "android") {
+            if (runCatching { startActivity(baseIntent, opts) }.isSuccess) return
+        }
+        val candidates = runCatching {
+            val resolvedList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentActivities(baseIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(baseIntent, 0)
+            }
+            resolvedList
+                .filter {
+                    it.activityInfo.packageName != "android" &&
+                        it.activityInfo.packageName != packageName
+                }
+                .distinctBy { it.activityInfo.packageName }
+        }.getOrDefault(emptyList())
+        val toastCtx = displayCtx ?: this
+        if (candidates.isEmpty()) {
+            Toast.makeText(toastCtx, "このファイルを開けるアプリがありません", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (candidates.size == 1) {
+            val info = candidates[0].activityInfo
+            val explicit = Intent(baseIntent).apply { setClassName(info.packageName, info.name) }
+            if (runCatching { startActivity(explicit, opts) }.isSuccess) return
+            Toast.makeText(toastCtx, "ファイルを開けませんでした", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val menuCtx = displayCtx
+        val menuAnchor = anchor ?: toolbarContainer ?: taskbarRoot
+        if (menuCtx == null || menuAnchor == null) {
+            val info = candidates[0].activityInfo
+            val explicit = Intent(baseIntent).apply { setClassName(info.packageName, info.name) }
+            runCatching { startActivity(explicit, opts) }
+            return
+        }
+        val labels = candidates.map { it.loadLabel(packageManager).toString() }
+        TaskbarUiHelper.showOverflowItemMenu(menuCtx, menuAnchor, labels) { idx ->
+            val info = candidates.getOrNull(idx)?.activityInfo ?: return@showOverflowItemMenu
+            val explicit = Intent(baseIntent).apply { setClassName(info.packageName, info.name) }
+            runCatching { startActivity(explicit, opts) }
+        }
     }
 
     private fun showTaskbarLinkContextMenu(anchor: View, link: TaskbarLink) {
@@ -1321,7 +1368,7 @@ class DesktopOverlayService : Service() {
             menu.add(0, 2, 1, "ツールバーから削除")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
-                    1 -> openTaskbarLink(link)
+                    1 -> openTaskbarLink(link, anchor)
                     2 -> DesktopPrefs.removeTaskbarLink(this@DesktopOverlayService, link.uri)
                 }
                 true

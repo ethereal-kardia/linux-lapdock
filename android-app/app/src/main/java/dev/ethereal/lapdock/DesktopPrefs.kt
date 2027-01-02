@@ -92,7 +92,7 @@ object DesktopPrefs {
     }
 
     fun taskbarShowToolbarLabels(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_TASKBAR_SHOW_TOOLBAR_LABELS, false)
+        prefs(context).getBoolean(KEY_TASKBAR_SHOW_TOOLBAR_LABELS, true)
 
     fun setTaskbarShowToolbarLabels(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_TASKBAR_SHOW_TOOLBAR_LABELS, enabled).apply()
