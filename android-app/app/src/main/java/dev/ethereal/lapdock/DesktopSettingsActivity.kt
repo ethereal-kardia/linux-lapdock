@@ -8,7 +8,9 @@ import android.os.Bundle
 import android.provider.Settings
 import dev.ethereal.lapdock.window.RotationOverlayService
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -127,6 +129,35 @@ private fun DesktopSettingsScreen(
     val installedHomes = remember { DesktopPrefs.listInstalledHomeApps(context) }
     val phoneDefaultHome = remember { DesktopPrefs.resolvePhoneDefaultHomePackage(context) }
     val overlayAllowed = Settings.canDrawOverlays(context)
+    var taskbarLinks by remember { mutableStateOf(DesktopPrefs.taskbarLinks(context)) }
+    var linkOpenerPkg by remember { mutableStateOf(DesktopPrefs.linkOpenerPackage(context)) }
+    val linkOpeners = remember { DesktopPrefs.listInstalledLinkOpeners(context) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val label = TaskbarLinkResolver.resolveLabel(context, uri, TaskbarLink.Kind.FOLDER)
+            DesktopPrefs.addTaskbarLink(context, TaskbarLink(TaskbarLink.Kind.FOLDER, label, uri.toString()))
+            taskbarLinks = DesktopPrefs.taskbarLinks(context)
+        }
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val label = TaskbarLinkResolver.resolveLabel(context, uri, TaskbarLink.Kind.FILE)
+            DesktopPrefs.addTaskbarLink(context, TaskbarLink(TaskbarLink.Kind.FILE, label, uri.toString()))
+            taskbarLinks = DesktopPrefs.taskbarLinks(context)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -273,6 +304,58 @@ private fun DesktopSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("ツールバー幅 (${toolbarLengthDp}dp) を自動フィットに戻す", color = accent)
+                }
+            }
+
+            Text("ツールバーのリンク (フォルダ・ファイル)", color = Color.White, fontSize = 15.sp)
+            if (taskbarLinks.isEmpty()) {
+                Text(
+                    text = "未登録。「フォルダを追加」「ファイルを追加」から登録できる。",
+                    color = Color(0xFF8A97A3),
+                    fontSize = 13.sp,
+                )
+            }
+            taskbarLinks.forEach { link ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = (if (link.kind == TaskbarLink.Kind.FOLDER) "📁 " else "📄 ") + link.label,
+                        color = Color(0xFFCBD5DF),
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            DesktopPrefs.removeTaskbarLink(context, link.uri)
+                            taskbarLinks = DesktopPrefs.taskbarLinks(context)
+                        },
+                    ) {
+                        Text("削除", color = accent)
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { folderPicker.launch(null) }) {
+                    Text("フォルダを追加", color = accent)
+                }
+                OutlinedButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                    Text("ファイルを追加", color = accent)
+                }
+            }
+            Text("フォルダ・ファイルを開くアプリ", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SelectChip("システム既定", linkOpenerPkg.isEmpty(), accent) {
+                    linkOpenerPkg = ""
+                    DesktopPrefs.setLinkOpenerPackage(context, "")
+                }
+                linkOpeners.forEach { opt ->
+                    SelectChip(opt.label, linkOpenerPkg == opt.packageName, accent) {
+                        linkOpenerPkg = opt.packageName
+                        DesktopPrefs.setLinkOpenerPackage(context, opt.packageName)
+                    }
                 }
             }
 

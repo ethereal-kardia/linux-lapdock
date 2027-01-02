@@ -65,6 +65,11 @@ class DesktopOverlayService : Service() {
         val label: String,
     )
 
+    private sealed interface ToolbarEntry {
+        data class App(val pkg: String) : ToolbarEntry
+        data class Link(val link: TaskbarLink) : ToolbarEntry
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val client = LapdockWindowMgrClient()
@@ -867,64 +872,105 @@ class DesktopOverlayService : Service() {
             barSizeDp,
         )
         val toolbarEnabled = DesktopPrefs.taskbarToolbarEnabled(this)
+        val toolbarLinks = if (toolbarEnabled) DesktopPrefs.taskbarLinks(this) else emptyList()
 
         if (toolbarEnabled) {
             val toolbar = toolbarContainer
             if (toolbar != null) {
                 val toolbarLengthDp = DesktopPrefs.taskbarToolbarLengthDp(this)
                 val maxToolbarPx = if (toolbarLengthDp > 0) dpToPx(toolbarLengthDp) else 0
-                val itemLengthsPx = pinned.map {
+                val entries: List<ToolbarEntry> =
+                    pinned.map { ToolbarEntry.App(it) } + toolbarLinks.map { ToolbarEntry.Link(it) }
+                val itemLengthsPx = entries.map {
                     TaskbarUiHelper.estimateItemLengthPx(showToolbarLabels, isHorizontal, ::dpToPx)
                 }
                 val partition = TaskbarLayoutModel.partitionToolbarItems(
-                    pinned,
+                    entries,
                     maxToolbarPx,
                     itemLengthsPx,
                     dpToPx(32),
                 )
                 lastToolbarVisiblePackages = partition.visible
-                val visibleCount = partition.visible.size
-                partition.visible.forEachIndexed { idx, pkg ->
-                    val task = runningByPkg[pkg]
-                    val item = TaskbarUiHelper.createTaskbarItemView(
-                        ctx = ctx,
-                        pm = packageManager,
-                        pkg = pkg,
-                        label = TaskbarUiHelper.resolveAppLabel(packageManager, pkg, appLabelCache),
-                        task = task,
-                        pos = pos,
-                        showLabel = showToolbarLabels,
-                        isToolbarItem = true,
-                        dpToPx = ::dpToPx,
-                        pillDrawable = ::pillDrawable,
-                    )
-                    TaskbarUiHelper.attachItemInteractionListener(
-                        itemView = item,
-                        container = toolbar,
-                        itemIndex = idx,
-                        itemCount = visibleCount,
-                        isHorizontal = isHorizontal,
-                        isLocked = { DesktopPrefs.taskbarLocked(this) },
-                        onClick = {
-                            removeStartMenu()
-                            ioExecutor.execute {
-                                val runningTask = runningByPkg[pkg]
-                                if (runningTask != null) client.focusTask(runningTask.taskId)
-                                else client.launchApp(pkg, targetDisplayId)
-                            }
-                        },
-                        onContextMenu = { v ->
-                            showAppItemContextMenu(v, pkg, runningByPkg[pkg], isToolbarItem = true)
-                        },
-                        onDragStateChanged = { dragging -> isDraggingTaskbar = dragging },
-                        onReorderDrop = { fromIdx, toIdx ->
-                            val reordered = TaskbarLayoutModel.reorderItem(pinned, fromIdx, toIdx)
-                            DesktopPrefs.setPinnedPackages(this, reordered)
-                        },
-                    )
-                    toolbar.addView(item)
+                    .filterIsInstance<ToolbarEntry.App>()
+                    .map { it.pkg }
+                val visibleApps = partition.visible.count { it is ToolbarEntry.App }
+                partition.visible.forEachIndexed { idx, entry ->
+                    when (entry) {
+                        is ToolbarEntry.App -> {
+                            val pkg = entry.pkg
+                            val task = runningByPkg[pkg]
+                            val item = TaskbarUiHelper.createTaskbarItemView(
+                                ctx = ctx,
+                                pm = packageManager,
+                                pkg = pkg,
+                                label = TaskbarUiHelper.resolveAppLabel(packageManager, pkg, appLabelCache),
+                                task = task,
+                                pos = pos,
+                                showLabel = showToolbarLabels,
+                                isToolbarItem = true,
+                                dpToPx = ::dpToPx,
+                                pillDrawable = ::pillDrawable,
+                            )
+                            TaskbarUiHelper.attachItemInteractionListener(
+                                itemView = item,
+                                container = toolbar,
+                                itemIndex = idx,
+                                itemCount = visibleApps,
+                                isHorizontal = isHorizontal,
+                                isLocked = { DesktopPrefs.taskbarLocked(this) },
+                                onClick = {
+                                    removeStartMenu()
+                                    ioExecutor.execute {
+                                        val runningTask = runningByPkg[pkg]
+                                        if (runningTask != null) client.focusTask(runningTask.taskId)
+                                        else client.launchApp(pkg, targetDisplayId)
+                                    }
+                                },
+                                onContextMenu = { v ->
+                                    showAppItemContextMenu(v, pkg, runningByPkg[pkg], isToolbarItem = true)
+                                },
+                                onDragStateChanged = { dragging -> isDraggingTaskbar = dragging },
+                                onReorderDrop = { fromIdx, toIdx ->
+                                    val reordered = TaskbarLayoutModel.reorderItem(pinned, fromIdx, toIdx)
+                                    DesktopPrefs.setPinnedPackages(this, reordered)
+                                },
+                            )
+                            toolbar.addView(item)
+                        }
+                        is ToolbarEntry.Link -> {
+                            val link = entry.link
+                            val item = TaskbarUiHelper.createTaskbarLinkView(
+                                ctx = ctx,
+                                link = link,
+                                pos = pos,
+                                showLabel = showToolbarLabels,
+                                dpToPx = ::dpToPx,
+                                pillDrawable = ::pillDrawable,
+                            )
+                            TaskbarUiHelper.attachItemInteractionListener(
+                                itemView = item,
+                                container = toolbar,
+                                itemIndex = idx,
+                                itemCount = partition.visible.size,
+                                isHorizontal = isHorizontal,
+                                isLocked = { DesktopPrefs.taskbarLocked(this) },
+                                onClick = { openTaskbarLink(link) },
+                                onContextMenu = { v -> showTaskbarLinkContextMenu(v, link) },
+                                onDragStateChanged = { dragging -> isDraggingTaskbar = dragging },
+                                onReorderDrop = { _, _ -> },
+                                reorderable = false,
+                            )
+                            toolbar.addView(item)
+                        }
+                    }
                 }
                 if (partition.overflow.isNotEmpty()) {
+                    val overflowLabels = partition.overflow.map { entry ->
+                        when (entry) {
+                            is ToolbarEntry.App -> TaskbarUiHelper.resolveAppLabel(packageManager, entry.pkg, appLabelCache)
+                            is ToolbarEntry.Link -> entry.link.label
+                        }
+                    }
                     val overflowBtn = TaskbarUiHelper.createOverflowButtonView(
                         ctx = ctx,
                         isHorizontal = isHorizontal,
@@ -932,26 +978,31 @@ class DesktopOverlayService : Service() {
                         dpToPx = ::dpToPx,
                         pillDrawable = ::pillDrawable,
                     ) { v ->
-                        TaskbarUiHelper.showOverflowPopupMenu(
+                        TaskbarUiHelper.showOverflowItemMenu(
                             ctx = ctx,
                             anchor = v,
-                            overflowPackages = partition.overflow,
-                            labelResolver = { pkg ->
-                                TaskbarUiHelper.resolveAppLabel(packageManager, pkg, appLabelCache)
-                            },
-                        ) { pkg ->
-                            removeStartMenu()
-                            ioExecutor.execute {
-                                val runningTask = runningByPkg[pkg]
-                                if (runningTask != null) client.focusTask(runningTask.taskId)
-                                else client.launchApp(pkg, targetDisplayId)
+                            labels = overflowLabels,
+                        ) { idx ->
+                            val overflowEntry = partition.overflow.getOrNull(idx) ?: return@showOverflowItemMenu
+                            when (overflowEntry) {
+                                is ToolbarEntry.App -> {
+                                    val pkg = overflowEntry.pkg
+                                    removeStartMenu()
+                                    ioExecutor.execute {
+                                        val runningTask = runningByPkg[pkg]
+                                        if (runningTask != null) client.focusTask(runningTask.taskId)
+                                        else client.launchApp(pkg, targetDisplayId)
+                                    }
+                                }
+                                is ToolbarEntry.Link -> openTaskbarLink(overflowEntry.link)
                             }
                         }
                     }
                     toolbar.addView(overflowBtn)
                 }
             }
-            toolbarSeparatorView?.visibility = if (pinned.isNotEmpty()) View.VISIBLE else View.GONE
+            toolbarSeparatorView?.visibility =
+                if (pinned.isNotEmpty() || toolbarLinks.isNotEmpty()) View.VISIBLE else View.GONE
         }
 
         val renderPkgs: List<String> = if (toolbarEnabled) {
@@ -1234,6 +1285,49 @@ class DesktopOverlayService : Service() {
             null
         }
         runCatching { startActivity(intent, opts) }
+    }
+
+    private fun openTaskbarLink(link: TaskbarLink) {
+        removeStartMenu()
+        val uri = runCatching { Uri.parse(link.uri) }.getOrNull() ?: return
+        val mime = when (link.kind) {
+            TaskbarLink.Kind.FOLDER -> TaskbarLinkResolver.directoryMime()
+            TaskbarLink.Kind.FILE -> runCatching { contentResolver.getType(uri) }.getOrNull() ?: "*/*"
+        }
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()
+        } else {
+            null
+        }
+        val baseIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val preferred = DesktopPrefs.linkOpenerPackage(this)
+        if (preferred.isNotEmpty()) {
+            val preferredIntent = Intent(baseIntent).apply { setPackage(preferred) }
+            if (runCatching { startActivity(preferredIntent, opts) }.isSuccess) return
+        }
+        runCatching { startActivity(baseIntent, opts) }
+    }
+
+    private fun showTaskbarLinkContextMenu(anchor: View, link: TaskbarLink) {
+        val now = System.currentTimeMillis()
+        if (now - lastContextMenuShownMs < 250L) return
+        lastContextMenuShownMs = now
+        val ctx = displayCtx ?: return
+        PopupMenu(ctx, anchor).apply {
+            menu.add(0, 1, 0, "開く")
+            menu.add(0, 2, 1, "ツールバーから削除")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> openTaskbarLink(link)
+                    2 -> DesktopPrefs.removeTaskbarLink(this@DesktopOverlayService, link.uri)
+                }
+                true
+            }
+            show()
+        }
     }
 
     private fun toggleStartMenu() {

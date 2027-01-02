@@ -3,6 +3,7 @@ package dev.ethereal.lapdock
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 
 enum class HomeAppMode {
@@ -35,6 +36,8 @@ object DesktopPrefs {
     private const val KEY_PINNED_PACKAGES = "pinned_packages"
     private const val KEY_HOME_APP_MODE = "home_app_mode"
     private const val KEY_CUSTOM_HOME_PACKAGE = "custom_home_package"
+    private const val KEY_TASKBAR_LINKS = "taskbar_links"
+    private const val KEY_LINK_OPENER_PACKAGE = "taskbar_link_opener_package"
 
     const val ACTION_PREFS_CHANGED = "dev.ethereal.lapdock.ACTION_DESKTOP_PREFS_CHANGED"
 
@@ -267,6 +270,51 @@ object DesktopPrefs {
             cur.add(packageName)
         }
         setPinnedPackages(context, cur)
+    }
+
+    fun taskbarLinks(context: Context): List<TaskbarLink> =
+        TaskbarLinkCodec.parse(prefs(context).getString(KEY_TASKBAR_LINKS, null))
+
+    fun setTaskbarLinks(context: Context, links: List<TaskbarLink>) {
+        prefs(context).edit().putString(KEY_TASKBAR_LINKS, TaskbarLinkCodec.serialize(links)).apply()
+        notifyChanged(context)
+    }
+
+    fun addTaskbarLink(context: Context, link: TaskbarLink) {
+        setTaskbarLinks(context, TaskbarLinkCodec.addLink(taskbarLinks(context), link))
+    }
+
+    fun removeTaskbarLink(context: Context, uri: String) {
+        setTaskbarLinks(context, TaskbarLinkCodec.removeLink(taskbarLinks(context), uri))
+    }
+
+    fun linkOpenerPackage(context: Context): String =
+        prefs(context).getString(KEY_LINK_OPENER_PACKAGE, "")?.trim().orEmpty()
+
+    fun setLinkOpenerPackage(context: Context, packageName: String) {
+        prefs(context).edit().putString(KEY_LINK_OPENER_PACKAGE, packageName.trim()).apply()
+        notifyChanged(context)
+    }
+
+    fun listInstalledLinkOpeners(context: Context): List<HomeAppOption> {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(
+                Uri.parse("content://com.android.externalstorage.documents/document/primary%3A"),
+                TaskbarLinkResolver.directoryMime(),
+            )
+        }
+        val pm = context.packageManager
+        val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(intent, 0)
+        }
+        return list.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+            if (pkg == context.packageName) return@mapNotNull null
+            HomeAppOption(pkg, info.loadLabel(pm).toString())
+        }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
     }
 
     fun notifyChanged(context: Context) {

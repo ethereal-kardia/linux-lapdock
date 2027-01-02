@@ -237,6 +237,7 @@ object TaskbarUiHelper {
         onContextMenu: (View) -> Unit,
         onDragStateChanged: (Boolean) -> Unit,
         onReorderDrop: (fromIndex: Int, toIndex: Int) -> Unit,
+        reorderable: Boolean = true,
     ) {
         val handler = Handler(Looper.getMainLooper())
         val touchSlop = ViewConfiguration.get(itemView.context).scaledTouchSlop.coerceAtLeast(8)
@@ -285,7 +286,7 @@ object TaskbarUiHelper {
                     val dx = event.rawX - startRawX
                     val dy = event.rawY - startRawY
                     val primaryDelta = if (isHorizontal) dx else dy
-                    if (!dragging && !isLocked() && itemCount > 1 &&
+                    if (!dragging && !isLocked() && reorderable && itemCount > 1 &&
                         (abs(dx) > touchSlop || abs(dy) > touchSlop)
                     ) {
                         handler.removeCallbacks(longPressRunnable)
@@ -349,6 +350,94 @@ object TaskbarUiHelper {
                 }
                 else -> false
             }
+        }
+    }
+
+    fun createTaskbarLinkView(
+        ctx: Context,
+        link: TaskbarLink,
+        pos: TaskbarPosition,
+        showLabel: Boolean,
+        dpToPx: (Int) -> Int,
+        pillDrawable: (Int, Int) -> GradientDrawable,
+    ): FrameLayout {
+        val isHorizontal = pos != TaskbarPosition.LEFT
+        val itemHeightPx = dpToPx(38)
+        val itemWidthPx = when {
+            isHorizontal && showLabel -> dpToPx(124)
+            isHorizontal -> dpToPx(38)
+            showLabel -> ViewGroup.LayoutParams.MATCH_PARENT
+            else -> dpToPx(38)
+        }
+        val item = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(itemWidthPx, itemHeightPx).apply {
+                if (isHorizontal) {
+                    leftMargin = dpToPx(3)
+                    rightMargin = dpToPx(3)
+                } else {
+                    topMargin = dpToPx(3)
+                    bottomMargin = dpToPx(3)
+                }
+            }
+            background = pillDrawable(Color.TRANSPARENT, dpToPx(8))
+            contentDescription = "リンク: ${link.label}"
+        }
+        val contentRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (showLabel) Gravity.CENTER_VERTICAL else Gravity.CENTER
+            val hPad = dpToPx(if (showLabel) 8 else 0)
+            setPadding(hPad, 0, hPad, 0)
+        }
+        val glyphSizePx = dpToPx(if (showLabel) 22 else 26)
+        val glyphView = TextView(ctx).apply {
+            text = if (link.kind == TaskbarLink.Kind.FOLDER) "📁" else "📄"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(glyphSizePx, glyphSizePx)
+        }
+        contentRow.addView(glyphView)
+        if (showLabel) {
+            val labelView = TextView(ctx).apply {
+                text = link.label
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(Color.parseColor("#CBD5DF"))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    leftMargin = dpToPx(6)
+                }
+            }
+            contentRow.addView(labelView)
+        }
+        item.addView(
+            contentRow,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        return item
+    }
+
+    fun showOverflowItemMenu(
+        ctx: Context,
+        anchor: View,
+        labels: List<String>,
+        onSelect: (Int) -> Unit,
+    ) {
+        PopupMenu(ctx, anchor).apply {
+            labels.forEachIndexed { idx, label -> menu.add(0, idx + 1, idx, label) }
+            setOnMenuItemClickListener { item ->
+                val idx = item.itemId - 1
+                if (idx !in labels.indices) return@setOnMenuItemClickListener false
+                onSelect(idx)
+                true
+            }
+            show()
         }
     }
 }
