@@ -15,6 +15,7 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -1080,6 +1081,7 @@ class DesktopOverlayService : Service() {
             menu.add(0, 4, 10, "デスクトップ設定を開く")
             menu.add(0, 5, 11, "本体画面の回転・スナップ設定を開く")
             setOnMenuItemClickListener { item ->
+                removeStartMenu()
                 when (item.itemId) {
                     1 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.BOTTOM)
                     2 -> DesktopPrefs.setTaskbarPosition(this@DesktopOverlayService, TaskbarPosition.TOP)
@@ -1165,6 +1167,75 @@ class DesktopOverlayService : Service() {
         }
     }
 
+    private fun attachAppRowContextTrigger(row: View, app: LauncherApp) {
+        row.setOnLongClickListener { v ->
+            showAppListRowContextMenu(v, app)
+            true
+        }
+        row.setOnGenericMotionListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.actionButton == MotionEvent.BUTTON_SECONDARY
+            ) {
+                showAppListRowContextMenu(v, app)
+                true
+            } else {
+                false
+            }
+        }
+        row.setOnTouchListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+                (event.buttonState and MotionEvent.BUTTON_SECONDARY) != 0
+            ) {
+                showAppListRowContextMenu(v, app)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun showAppListRowContextMenu(anchor: View, app: LauncherApp) {
+        val now = System.currentTimeMillis()
+        if (now - lastContextMenuShownMs < 250L) return
+        lastContextMenuShownMs = now
+
+        val ctx = displayCtx ?: return
+        val isPinned = DesktopPrefs.pinnedPackages(this).contains(app.packageName)
+        PopupMenu(ctx, anchor).apply {
+            menu.add(0, 1, 0, "起動")
+            menu.add(0, 2, 1, if (isPinned) "ピン留めを外す" else "タスクバーにピン留め")
+            menu.add(0, 3, 2, "アプリ情報を開く")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> {
+                        removeStartMenu()
+                        ioExecutor.execute { client.launchApp(app.packageName, targetDisplayId) }
+                    }
+                    2 -> DesktopPrefs.togglePin(this@DesktopOverlayService, app.packageName)
+                    3 -> {
+                        removeStartMenu()
+                        openAppInfoOnLapdock(app.packageName)
+                    }
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun openAppInfoOnLapdock(pkg: String) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", pkg, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val opts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && targetDisplayId > 0) {
+            ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId).toBundle()
+        } else {
+            null
+        }
+        runCatching { startActivity(intent, opts) }
+    }
+
     private fun toggleStartMenu() {
         removeRecentsPanel()
         if (startMenuView != null) {
@@ -1235,6 +1306,7 @@ class DesktopOverlayService : Service() {
                         ioExecutor.execute { client.launchApp(app.packageName, targetDisplayId) }
                     }
                 }
+                attachAppRowContextTrigger(row, app)
                 val icon = ImageView(ctx).apply {
                     val sz = dpToPx(24)
                     layoutParams = LinearLayout.LayoutParams(sz, sz).apply { rightMargin = dpToPx(10) }
@@ -1312,6 +1384,19 @@ class DesktopOverlayService : Service() {
                 false
             }
         }
+        val startMenuSettingsTrigger = View.OnGenericMotionListener { v, event ->
+            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+                event.actionButton == MotionEvent.BUTTON_SECONDARY
+            ) {
+                showTaskbarContextMenu(v)
+                true
+            } else {
+                false
+            }
+        }
+        panel.setOnGenericMotionListener(startMenuSettingsTrigger)
+        listContainer.setOnGenericMotionListener(startMenuSettingsTrigger)
+        scroll.setOnGenericMotionListener(startMenuSettingsTrigger)
 
         runCatching {
             wm.addView(panel, params)
