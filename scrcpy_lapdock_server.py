@@ -408,6 +408,7 @@ def _assoc_worker(
 
     configured_display_id: Optional[int] = None
     last_pd_check = 0.0
+    last_overlay_check = 0.0
     while not stop_event.is_set():
         try:
             now = time.monotonic()
@@ -421,11 +422,27 @@ def _assoc_worker(
             cont_res = _run_cmd([adb_bin, "-s", serial, "shell", "dumpsys", "activity", "containers"], timeout=10.0)
             if cont_res.returncode == 0:
                 did = parse_latest_scrcpy_display_id(cont_res.stdout)
-                if did is not None and did != configured_display_id:
-                    _run_cmd(
-                        [adb_bin, "-s", serial, "shell", "cmd", "window", "set-display-windowing-mode", "-d", str(did), "5"],
-                        timeout=10.0,
+                need_configure = did is not None and did != configured_display_id
+                need_overlay_restart = False
+                if did is not None and not need_configure and now - last_overlay_check >= 10.0:
+                    # DesktopOverlayService が死んでいたら (アプリ更新など) 自動で立ち直す
+                    last_overlay_check = now
+                    svc_res = _run_cmd(
+                        [adb_bin, "-s", serial, "shell", "dumpsys", "activity", "services", "dev.ethereal.lapdock"],
+                        timeout=8.0,
                     )
+                    if svc_res.returncode != 0 or "DesktopOverlayService" not in svc_res.stdout:
+                        need_overlay_restart = True
+                        print(
+                            f"[scrcpy-lapdock] DesktopOverlayService missing on display {did}; restarting",
+                            flush=True,
+                        )
+                if need_configure or need_overlay_restart:
+                    if need_configure:
+                        _run_cmd(
+                            [adb_bin, "-s", serial, "shell", "cmd", "window", "set-display-windowing-mode", "-d", str(did), "5"],
+                            timeout=10.0,
+                        )
                     _run_cmd(
                         [
                             adb_bin, "-s", serial, "shell", "am", "start-foreground-service",

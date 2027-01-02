@@ -201,9 +201,40 @@ open class DesktopOverlayService : Service() {
         )
     }
 
+    /**
+     * 本体画面の回転などで対象ディスプレイの実サイズが変わっていたら
+     * displayWidth/displayHeight を更新して true を返す (メイン画面の回転追従)。
+     */
+    private fun refreshDisplaySizeIfChanged(): Boolean {
+        val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
+        val d = dm.getDisplay(targetDisplayId) ?: return false
+        val sz = Point()
+        @Suppress("DEPRECATION")
+        d.getRealSize(sz)
+        if (sz.x <= 0 || sz.y <= 0) return false
+        if (sz.x == displayWidth && sz.y == displayHeight) return false
+        displayWidth = sz.x
+        displayHeight = sz.y
+        return true
+    }
+
+    private fun reapplyTitleBars() {
+        lastState?.let { st ->
+            val enabled = DesktopPrefs.titleBarEnabled(this)
+            val titleBarPx = if (enabled) dpToPx(DesktopPrefs.titleBarHeightDp(this)) else 0
+            titleBarManager?.update(st, enabled, titleBarPx)
+        }
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!pollingActive) return
+            if (refreshDisplaySizeIfChanged()) {
+                // 回転で表示サイズが変わった: タスクバーを作り直し、作業領域も新しい寸法で再通知する
+                rebuildTaskbar()
+                titleBarManager?.invalidateBars()
+                reapplyTitleBars()
+            }
             ioExecutor.execute {
                 val raw = client.fetchState(targetDisplayId)
                 val st = if (raw != null && targetDisplayId >= 0 && displayWidth > 0 && displayHeight > 0) {
