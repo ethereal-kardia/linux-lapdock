@@ -129,10 +129,47 @@ private fun DesktopSettingsScreen(
     val installedHomes = remember { DesktopPrefs.listInstalledHomeApps(context) }
     val phoneDefaultHome = remember { DesktopPrefs.resolvePhoneDefaultHomePackage(context) }
     val overlayAllowed = Settings.canDrawOverlays(context)
-    var taskbarLinks by remember { mutableStateOf(DesktopPrefs.taskbarLinks(context)) }
+    var toolbars by remember { mutableStateOf(DesktopPrefs.taskbarToolbars(context)) }
     var linkOpenerPkg by remember { mutableStateOf(DesktopPrefs.linkOpenerPackage(context)) }
     val linkOpeners = remember { DesktopPrefs.listInstalledLinkOpeners(context) }
+    var pendingLinkToolbarIndex by remember { mutableIntStateOf(-1) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && pendingLinkToolbarIndex >= 0) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val label = TaskbarLinkResolver.resolveLabel(context, uri, TaskbarLink.Kind.FOLDER)
+            DesktopPrefs.addLinkToToolbar(
+                context,
+                pendingLinkToolbarIndex,
+                TaskbarLink(TaskbarLink.Kind.FOLDER, label, uri.toString()),
+            )
+            toolbars = DesktopPrefs.taskbarToolbars(context)
+        }
+        pendingLinkToolbarIndex = -1
+    }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && pendingLinkToolbarIndex >= 0) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            val label = TaskbarLinkResolver.resolveLabel(context, uri, TaskbarLink.Kind.FILE)
+            DesktopPrefs.addLinkToToolbar(
+                context,
+                pendingLinkToolbarIndex,
+                TaskbarLink(TaskbarLink.Kind.FILE, label, uri.toString()),
+            )
+            toolbars = DesktopPrefs.taskbarToolbars(context)
+        }
+        pendingLinkToolbarIndex = -1
+    }
+    val newFolderToolbarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
@@ -141,21 +178,11 @@ private fun DesktopSettingsScreen(
                 )
             }
             val label = TaskbarLinkResolver.resolveLabel(context, uri, TaskbarLink.Kind.FOLDER)
-            DesktopPrefs.addTaskbarLink(context, TaskbarLink(TaskbarLink.Kind.FOLDER, label, uri.toString()))
-            taskbarLinks = DesktopPrefs.taskbarLinks(context)
-        }
-    }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            val label = TaskbarLinkResolver.resolveLabel(context, uri, TaskbarLink.Kind.FILE)
-            DesktopPrefs.addTaskbarLink(context, TaskbarLink(TaskbarLink.Kind.FILE, label, uri.toString()))
-            taskbarLinks = DesktopPrefs.taskbarLinks(context)
+            DesktopPrefs.addToolbar(
+                context,
+                TaskbarToolbar(TaskbarToolbar.Kind.FOLDER, label, folderUri = uri.toString()),
+            )
+            toolbars = DesktopPrefs.taskbarToolbars(context)
         }
     }
 
@@ -240,7 +267,7 @@ private fun DesktopSettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("ツールバー (ピン留め) を分離表示", color = Color.White, fontSize = 15.sp)
+                Text("ピン留めアプリを分離表示", color = Color.White, fontSize = 15.sp)
                 Switch(
                     checked = toolbarEnabled,
                     onCheckedChange = {
@@ -255,7 +282,7 @@ private fun DesktopSettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("ツールバーのラベルを表示", color = Color.White, fontSize = 15.sp)
+                Text("ラベルを表示 (ピン留めアプリ・ツールバー)", color = Color.White, fontSize = 15.sp)
                 Switch(
                     checked = showToolbarLabels,
                     onCheckedChange = {
@@ -303,59 +330,7 @@ private fun DesktopSettingsScreen(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("ツールバー幅 (${toolbarLengthDp}dp) を自動フィットに戻す", color = accent)
-                }
-            }
-
-            Text("ツールバーのリンク (フォルダ・ファイル)", color = Color.White, fontSize = 15.sp)
-            if (taskbarLinks.isEmpty()) {
-                Text(
-                    text = "未登録。「フォルダを追加」「ファイルを追加」から登録できる。",
-                    color = Color(0xFF8A97A3),
-                    fontSize = 13.sp,
-                )
-            }
-            taskbarLinks.forEach { link ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = (if (link.kind == TaskbarLink.Kind.FOLDER) "📁 " else "📄 ") + link.label,
-                        color = Color(0xFFCBD5DF),
-                        fontSize = 14.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            DesktopPrefs.removeTaskbarLink(context, link.uri)
-                            taskbarLinks = DesktopPrefs.taskbarLinks(context)
-                        },
-                    ) {
-                        Text("削除", color = accent)
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { folderPicker.launch(null) }) {
-                    Text("フォルダを追加", color = accent)
-                }
-                OutlinedButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
-                    Text("ファイルを追加", color = accent)
-                }
-            }
-            Text("フォルダ・ファイルを開くアプリ", color = Color(0xFF8A97A3), fontSize = 14.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SelectChip("システム既定", linkOpenerPkg.isEmpty(), accent) {
-                    linkOpenerPkg = ""
-                    DesktopPrefs.setLinkOpenerPackage(context, "")
-                }
-                linkOpeners.forEach { opt ->
-                    SelectChip(opt.label, linkOpenerPkg == opt.packageName, accent) {
-                        linkOpenerPkg = opt.packageName
-                        DesktopPrefs.setLinkOpenerPackage(context, opt.packageName)
-                    }
+                    Text("ピン留めアプリ領域の幅 (${toolbarLengthDp}dp) を自動フィットに戻す", color = accent)
                 }
             }
 
@@ -402,6 +377,127 @@ private fun DesktopSettingsScreen(
                         DesktopPrefs.setTouchpadNaturalScroll(context, it)
                     },
                 )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(card, RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("ツールバー (タスクバーに追加・複数可)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            if (toolbars.isEmpty()) {
+                Text(
+                    text = "未登録。フォルダツールバーは中身を展開してファイルまで辿れる。",
+                    color = Color(0xFF8A97A3),
+                    fontSize = 13.sp,
+                )
+            }
+            toolbars.forEachIndexed { index, tb ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF12171C), RoundedCornerShape(10.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = (if (tb.kind == TaskbarToolbar.Kind.FOLDER) "📁 " else "🔗 ") +
+                                tb.title.ifEmpty { if (tb.kind == TaskbarToolbar.Kind.FOLDER) "フォルダ" else "リンク" },
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(onClick = {
+                            DesktopPrefs.moveToolbar(context, index, -1)
+                            toolbars = DesktopPrefs.taskbarToolbars(context)
+                        }) {
+                            Text("↑", color = accent)
+                        }
+                        OutlinedButton(onClick = {
+                            DesktopPrefs.moveToolbar(context, index, 1)
+                            toolbars = DesktopPrefs.taskbarToolbars(context)
+                        }) {
+                            Text("↓", color = accent)
+                        }
+                        OutlinedButton(onClick = {
+                            DesktopPrefs.removeToolbarAt(context, index)
+                            toolbars = DesktopPrefs.taskbarToolbars(context)
+                        }) {
+                            Text("削除", color = accent)
+                        }
+                    }
+                    if (tb.kind == TaskbarToolbar.Kind.LINKS) {
+                        tb.links.forEach { link ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = (if (link.kind == TaskbarLink.Kind.FOLDER) "📁 " else "📄 ") + link.label,
+                                    color = Color(0xFFCBD5DF),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(onClick = {
+                                    DesktopPrefs.removeLinkFromToolbar(context, index, link.uri)
+                                    toolbars = DesktopPrefs.taskbarToolbars(context)
+                                }) {
+                                    Text("削除", color = accent)
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                pendingLinkToolbarIndex = index
+                                folderPicker.launch(null)
+                            }) {
+                                Text("フォルダを追加", color = accent)
+                            }
+                            OutlinedButton(onClick = {
+                                pendingLinkToolbarIndex = index
+                                filePicker.launch(arrayOf("*/*"))
+                            }) {
+                                Text("ファイルを追加", color = accent)
+                            }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { newFolderToolbarPicker.launch(null) }) {
+                    Text("＋フォルダツールバー", color = accent)
+                }
+                OutlinedButton(onClick = {
+                    val nextNum = toolbars.count { it.kind == TaskbarToolbar.Kind.LINKS } + 1
+                    DesktopPrefs.addToolbar(
+                        context,
+                        TaskbarToolbar(TaskbarToolbar.Kind.LINKS, "リンク${nextNum}"),
+                    )
+                    toolbars = DesktopPrefs.taskbarToolbars(context)
+                }) {
+                    Text("＋リンクツールバー", color = accent)
+                }
+            }
+            Text("フォルダ・ファイルを開くアプリ", color = Color(0xFF8A97A3), fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SelectChip("システム既定", linkOpenerPkg.isEmpty(), accent) {
+                    linkOpenerPkg = ""
+                    DesktopPrefs.setLinkOpenerPackage(context, "")
+                }
+                linkOpeners.forEach { opt ->
+                    SelectChip(opt.label, linkOpenerPkg == opt.packageName, accent) {
+                        linkOpenerPkg = opt.packageName
+                        DesktopPrefs.setLinkOpenerPackage(context, opt.packageName)
+                    }
+                }
             }
         }
 

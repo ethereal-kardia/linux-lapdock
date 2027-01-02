@@ -440,4 +440,74 @@ object TaskbarUiHelper {
             show()
         }
     }
+
+    fun createTaskbarFolderToolbarView(
+        ctx: Context,
+        title: String,
+        pos: TaskbarPosition,
+        showLabel: Boolean,
+        dpToPx: (Int) -> Int,
+        pillDrawable: (Int, Int) -> GradientDrawable,
+    ): FrameLayout {
+        val isHorizontal = pos != TaskbarPosition.LEFT
+        val itemHeightPx = dpToPx(38)
+        val itemWidthPx = when {
+            isHorizontal && showLabel -> dpToPx(144)
+            isHorizontal -> dpToPx(38)
+            showLabel -> ViewGroup.LayoutParams.MATCH_PARENT
+            else -> dpToPx(38)
+        }
+        val item = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(itemWidthPx, itemHeightPx).apply {
+                if (isHorizontal) {
+                    leftMargin = dpToPx(3)
+                    rightMargin = dpToPx(3)
+                } else {
+                    topMargin = dpToPx(3)
+                    bottomMargin = dpToPx(3)
+                }
+            }
+            background = pillDrawable(Color.parseColor("#1E2A34"), dpToPx(8))
+            contentDescription = "ツールバー: $title"
+        }
+        val contentRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (showLabel) Gravity.CENTER_VERTICAL else Gravity.CENTER
+            val hPad = dpToPx(if (showLabel) 8 else 0)
+            setPadding(hPad, 0, hPad, 0)
+        }
+        val glyphSizePx = dpToPx(if (showLabel) 22 else 26)
+        val glyphView = TextView(ctx).apply {
+            text = "📁"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(glyphSizePx, glyphSizePx)
+        }
+        contentRow.addView(glyphView)
+        if (showLabel) {
+            val labelView = TextView(ctx).apply {
+                text = title
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(Color.parseColor("#CBD5DF"))
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    leftMargin = dpToPx(6)
+                }
+            }
+            contentRow.addView(labelView)
+        }
+        item.addView(
+            contentRow,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        return item
+    }
 }

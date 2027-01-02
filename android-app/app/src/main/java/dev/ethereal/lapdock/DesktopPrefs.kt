@@ -38,6 +38,7 @@ object DesktopPrefs {
     private const val KEY_CUSTOM_HOME_PACKAGE = "custom_home_package"
     private const val KEY_TASKBAR_LINKS = "taskbar_links"
     private const val KEY_LINK_OPENER_PACKAGE = "taskbar_link_opener_package"
+    private const val KEY_TASKBAR_TOOLBARS = "taskbar_toolbars"
 
     const val ACTION_PREFS_CHANGED = "dev.ethereal.lapdock.ACTION_DESKTOP_PREFS_CHANGED"
 
@@ -315,6 +316,63 @@ object DesktopPrefs {
             if (pkg == context.packageName) return@mapNotNull null
             HomeAppOption(pkg, info.loadLabel(pm).toString())
         }.distinctBy { it.packageName }.sortedBy { it.label.lowercase() }
+    }
+
+    fun taskbarToolbars(context: Context): List<TaskbarToolbar> {
+        val sp = prefs(context)
+        if (!sp.contains(KEY_TASKBAR_TOOLBARS)) {
+            val legacy = taskbarLinks(context)
+            return if (legacy.isEmpty()) {
+                emptyList()
+            } else {
+                listOf(TaskbarToolbar(TaskbarToolbar.Kind.LINKS, "リンク", links = legacy))
+            }
+        }
+        return TaskbarToolbarCodec.parse(sp.getString(KEY_TASKBAR_TOOLBARS, null))
+    }
+
+    fun setTaskbarToolbars(context: Context, toolbars: List<TaskbarToolbar>) {
+        prefs(context).edit()
+            .putString(KEY_TASKBAR_TOOLBARS, TaskbarToolbarCodec.serialize(toolbars))
+            .apply()
+        notifyChanged(context)
+    }
+
+    fun addToolbar(context: Context, toolbar: TaskbarToolbar) {
+        setTaskbarToolbars(context, taskbarToolbars(context) + toolbar)
+    }
+
+    fun removeToolbarAt(context: Context, index: Int) {
+        val list = taskbarToolbars(context)
+        if (index !in list.indices) return
+        setTaskbarToolbars(context, list.filterIndexed { i, _ -> i != index })
+    }
+
+    fun moveToolbar(context: Context, index: Int, delta: Int) {
+        val list = taskbarToolbars(context).toMutableList()
+        if (index !in list.indices) return
+        val to = (index + delta).coerceIn(0, list.lastIndex)
+        if (to == index) return
+        val moved = list.removeAt(index)
+        list.add(to, moved)
+        setTaskbarToolbars(context, list)
+    }
+
+    fun addLinkToToolbar(context: Context, index: Int, link: TaskbarLink) {
+        val list = taskbarToolbars(context)
+        val tb = list.getOrNull(index) ?: return
+        if (tb.kind != TaskbarToolbar.Kind.LINKS) return
+        val updated = list.toMutableList()
+        updated[index] = tb.copy(links = TaskbarLinkCodec.addLink(tb.links, link))
+        setTaskbarToolbars(context, updated)
+    }
+
+    fun removeLinkFromToolbar(context: Context, index: Int, uri: String) {
+        val list = taskbarToolbars(context)
+        val tb = list.getOrNull(index) ?: return
+        val updated = list.toMutableList()
+        updated[index] = tb.copy(links = TaskbarLinkCodec.removeLink(tb.links, uri))
+        setTaskbarToolbars(context, updated)
     }
 
     fun notifyChanged(context: Context) {

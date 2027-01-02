@@ -21,8 +21,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Display
 import android.view.Gravity
@@ -87,6 +89,9 @@ class DesktopOverlayService : Service() {
     private var appContainer: LinearLayout? = null
     private var toolbarContainer: LinearLayout? = null
     private var toolbarSeparatorView: View? = null
+    private var toolbarBoxesContainer: LinearLayout? = null
+    private var folderBrowserView: View? = null
+    private var folderBrowserRequestSeq: Int = 0
     private var taskbarLayoutParams: WindowManager.LayoutParams? = null
     private val appLabelCache = HashMap<String, String>()
     private var manualTaskOrder: List<String> = emptyList()
@@ -320,6 +325,7 @@ class DesktopOverlayService : Service() {
         mainHandler.removeCallbacks(autoHideCollapseRunnable)
         removeRecentsPanel()
         removeStartMenu()
+        removeFolderBrowser()
         removeAutoHideTrigger()
         removeTaskbar()
 
@@ -438,6 +444,13 @@ class DesktopOverlayService : Service() {
         attachSeparatorDragListener(separator, toolbarBar, isHorizontal)
         root.addView(separator)
         toolbarSeparatorView = separator
+
+        val linkToolbarsBar = LinearLayout(ctx).apply {
+            orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.CENTER_HORIZONTAL
+        }
+        root.addView(linkToolbarsBar)
+        toolbarBoxesContainer = linkToolbarsBar
 
         val appsLinear = LinearLayout(ctx).apply {
             orientation = if (isHorizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
@@ -873,7 +886,7 @@ class DesktopOverlayService : Service() {
             barSizeDp,
         )
         val toolbarEnabled = DesktopPrefs.taskbarToolbarEnabled(this)
-        val toolbarLinks = if (toolbarEnabled) DesktopPrefs.taskbarLinks(this) else emptyList()
+        val toolbarLinks: List<TaskbarLink> = emptyList()
 
         if (toolbarEnabled) {
             val toolbar = toolbarContainer
@@ -1005,6 +1018,8 @@ class DesktopOverlayService : Service() {
             toolbarSeparatorView?.visibility =
                 if (pinned.isNotEmpty() || toolbarLinks.isNotEmpty()) View.VISIBLE else View.GONE
         }
+
+        renderLinkToolbars(ctx, pos, isHorizontal, showToolbarLabels)
 
         val renderPkgs: List<String> = if (toolbarEnabled) {
             orderedRunningPkgs
@@ -1290,6 +1305,7 @@ class DesktopOverlayService : Service() {
 
     private fun openTaskbarLink(link: TaskbarLink, anchor: View? = null) {
         removeStartMenu()
+        removeFolderBrowser()
         val uri = runCatching { Uri.parse(link.uri) }.getOrNull() ?: return
         val mime = when (link.kind) {
             TaskbarLink.Kind.FOLDER -> TaskbarLinkResolver.directoryMime()
@@ -1358,7 +1374,7 @@ class DesktopOverlayService : Service() {
         }
     }
 
-    private fun showTaskbarLinkContextMenu(anchor: View, link: TaskbarLink) {
+    private fun showTaskbarLinkContextMenu(anchor: View, link: TaskbarLink, toolbarIndex: Int = -1) {
         val now = System.currentTimeMillis()
         if (now - lastContextMenuShownMs < 250L) return
         lastContextMenuShownMs = now
@@ -1369,7 +1385,11 @@ class DesktopOverlayService : Service() {
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> openTaskbarLink(link, anchor)
-                    2 -> DesktopPrefs.removeTaskbarLink(this@DesktopOverlayService, link.uri)
+                    2 -> if (toolbarIndex >= 0) {
+                        DesktopPrefs.removeLinkFromToolbar(this@DesktopOverlayService, toolbarIndex, link.uri)
+                    } else {
+                        DesktopPrefs.removeTaskbarLink(this@DesktopOverlayService, link.uri)
+                    }
                 }
                 true
             }
@@ -1377,8 +1397,375 @@ class DesktopOverlayService : Service() {
         }
     }
 
+    private fun showFolderToolbarContextMenu(anchor: View, toolbar: TaskbarToolbar, index: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastContextMenuShownMs < 250L) return
+        lastContextMenuShownMs = now
+        val ctx = displayCtx ?: return
+        PopupMenu(ctx, anchor).apply {
+            menu.add(0, 1, 0, "開く")
+            menu.add(0, 2, 1, "ファイルマネージャで開く")
+            menu.add(0, 3, 2, "ツールバーを削除")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> showFolderBrowser(toolbar, anchor)
+                    2 -> openTaskbarLink(
+                        TaskbarLink(
+                            TaskbarLink.Kind.FOLDER,
+                            toolbar.title.ifEmpty { "フォルダ" },
+                            toolbar.folderUri,
+                        ),
+                        anchor,
+                    )
+                    3 -> DesktopPrefs.removeToolbarAt(this@DesktopOverlayService, index)
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun renderLinkToolbars(
+        ctx: Context,
+        pos: TaskbarPosition,
+        isHorizontal: Boolean,
+        showLabels: Boolean,
+    ) {
+        val container = toolbarBoxesContainer ?: return
+        container.removeAllViews()
+        val toolbars = DesktopPrefs.taskbarToolbars(this)
+        if (toolbars.isEmpty()) return
+        toolbars.forEachIndexed { index, toolbar ->
+            when (toolbar.kind) {
+                TaskbarToolbar.Kind.FOLDER -> {
+                    val item = TaskbarUiHelper.createTaskbarFolderToolbarView(
+                        ctx = ctx,
+                        title = toolbar.title.ifEmpty { "フォルダ" },
+                        pos = pos,
+                        showLabel = showLabels,
+                        dpToPx = ::dpToPx,
+                        pillDrawable = ::pillDrawable,
+                    )
+                    TaskbarUiHelper.attachItemInteractionListener(
+                        itemView = item,
+                        container = container,
+                        itemIndex = 0,
+                        itemCount = 1,
+                        isHorizontal = isHorizontal,
+                        isLocked = { DesktopPrefs.taskbarLocked(this) },
+                        onClick = { showFolderBrowser(toolbar, item) },
+                        onContextMenu = { v -> showFolderToolbarContextMenu(v, toolbar, index) },
+                        onDragStateChanged = { },
+                        onReorderDrop = { _, _ -> },
+                        reorderable = false,
+                    )
+                    container.addView(item)
+                }
+                TaskbarToolbar.Kind.LINKS -> {
+                    if (showLabels && toolbar.title.isNotEmpty()) {
+                        val header = TextView(ctx).apply {
+                            text = toolbar.title
+                            textSize = 10f
+                            setTextColor(Color.parseColor("#8A97A3"))
+                            setPadding(dpToPx(6), dpToPx(1), dpToPx(6), 0)
+                        }
+                        container.addView(header)
+                    }
+                    toolbar.links.forEach { link ->
+                        val item = TaskbarUiHelper.createTaskbarLinkView(
+                            ctx = ctx,
+                            link = link,
+                            pos = pos,
+                            showLabel = showLabels,
+                            dpToPx = ::dpToPx,
+                            pillDrawable = ::pillDrawable,
+                        )
+                        TaskbarUiHelper.attachItemInteractionListener(
+                            itemView = item,
+                            container = container,
+                            itemIndex = 0,
+                            itemCount = 1,
+                            isHorizontal = isHorizontal,
+                            isLocked = { DesktopPrefs.taskbarLocked(this) },
+                            onClick = { openTaskbarLink(link, item) },
+                            onContextMenu = { v -> showTaskbarLinkContextMenu(v, link, index) },
+                            onDragStateChanged = { },
+                            onReorderDrop = { _, _ -> },
+                            reorderable = false,
+                        )
+                        container.addView(item)
+                    }
+                }
+            }
+        }
+    }
+
+    private data class FolderEntry(
+        val name: String,
+        val documentId: String,
+        val isDirectory: Boolean,
+    )
+
+    private fun removeFolderBrowser() {
+        val v = folderBrowserView ?: return
+        runCatching { displayWm?.removeView(v) }
+        folderBrowserView = null
+        folderBrowserRequestSeq++
+    }
+
+    private fun loadFolderEntries(treeUri: Uri, parentDocumentId: String): List<FolderEntry> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId)
+        val result = ArrayList<FolderEntry>()
+        runCatching {
+            contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cur ->
+                while (cur.moveToNext()) {
+                    val id = cur.getString(0) ?: continue
+                    val name = cur.getString(1) ?: id
+                    val mime = cur.getString(2) ?: ""
+                    result.add(
+                        FolderEntry(
+                            name = name,
+                            documentId = id,
+                            isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                        ),
+                    )
+                }
+            }
+        }
+        return result.sortedWith(
+            compareBy<FolderEntry> { !it.isDirectory }
+                .thenBy { it.name.lowercase(Locale.ROOT) },
+        )
+    }
+
+    private fun showFolderBrowser(toolbar: TaskbarToolbar, anchor: View?) {
+        val ctx = displayCtx ?: return
+        val wm = displayWm ?: return
+        val treeUri = runCatching { Uri.parse(toolbar.folderUri) }.getOrNull() ?: return
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return
+        removeStartMenu()
+        removeFolderBrowser()
+        val requestSeq = ++folderBrowserRequestSeq
+
+        val panel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = pillDrawable(Color.argb(244, 22, 29, 36), dpToPx(12))
+            setPadding(dpToPx(10), dpToPx(10), dpToPx(10), dpToPx(10))
+        }
+
+        val header = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val backBtn = TextView(ctx).apply {
+            text = "←"
+            textSize = 16f
+            setTextColor(Color.parseColor("#3FB8C9"))
+            gravity = Gravity.CENTER
+            val sz = dpToPx(30)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { rightMargin = dpToPx(6) }
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(6))
+            contentDescription = "戻る"
+        }
+        val titleView = TextView(ctx).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val openFmBtn = TextView(ctx).apply {
+            text = "FM"
+            textSize = 12f
+            setTextColor(Color.parseColor("#3FB8C9"))
+            gravity = Gravity.CENTER
+            val sz = dpToPx(30)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { leftMargin = dpToPx(6) }
+            background = pillDrawable(Color.parseColor("#24303B"), dpToPx(6))
+            contentDescription = "ファイルマネージャで開く"
+        }
+        header.addView(backBtn)
+        header.addView(titleView)
+        header.addView(openFmBtn)
+        panel.addView(
+            header,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dpToPx(6) },
+        )
+
+        val listContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(ctx).apply {
+            addView(listContainer)
+        }
+        panel.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dpToPx(340),
+            ),
+        )
+
+        val stack = ArrayList<Pair<String, String>>()
+        stack.add(rootDocId to toolbar.title.ifEmpty { "フォルダ" })
+
+        fun refresh() {
+            val seq = folderBrowserRequestSeq
+            val parent = stack.lastOrNull() ?: return
+            val docId = parent.first
+            titleView.text = parent.second
+            backBtn.visibility = if (stack.size > 1) View.VISIBLE else View.INVISIBLE
+            listContainer.removeAllViews()
+            val loading = TextView(ctx).apply {
+                text = "読み込み中…"
+                textSize = 13f
+                setTextColor(Color.parseColor("#8A97A3"))
+                setPadding(dpToPx(8), dpToPx(10), dpToPx(8), dpToPx(10))
+            }
+            listContainer.addView(loading)
+            ioExecutor.execute {
+                val entries = loadFolderEntries(treeUri, docId)
+                mainHandler.post {
+                    if (requestSeq != folderBrowserRequestSeq || folderBrowserView !== panel) return@post
+                    val top = stack.lastOrNull() ?: return@post
+                    if (top.first != docId) return@post
+                    listContainer.removeAllViews()
+                    if (entries.isEmpty()) {
+                        val empty = TextView(ctx).apply {
+                            text = "空のフォルダ"
+                            textSize = 13f
+                            setTextColor(Color.parseColor("#8A97A3"))
+                            setPadding(dpToPx(8), dpToPx(10), dpToPx(8), dpToPx(10))
+                        }
+                        listContainer.addView(empty)
+                        return@post
+                    }
+                    entries.forEach { entry ->
+                        val row = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dpToPx(8), dpToPx(7), dpToPx(8), dpToPx(7))
+                            setOnClickListener {
+                                if (entry.isDirectory) {
+                                    stack.add(entry.documentId to entry.name)
+                                    refresh()
+                                } else {
+                                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, entry.documentId)
+                                    removeFolderBrowser()
+                                    openTaskbarLink(
+                                        TaskbarLink(TaskbarLink.Kind.FILE, entry.name, docUri.toString()),
+                                        anchor,
+                                    )
+                                }
+                            }
+                        }
+                        val glyph = TextView(ctx).apply {
+                            text = if (entry.isDirectory) "📁" else "📄"
+                            textSize = 15f
+                            gravity = Gravity.CENTER
+                            layoutParams = LinearLayout.LayoutParams(dpToPx(24), dpToPx(24)).apply {
+                                rightMargin = dpToPx(8)
+                            }
+                        }
+                        val nameView = TextView(ctx).apply {
+                            text = entry.name
+                            textSize = 14f
+                            setTextColor(Color.WHITE)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                        row.addView(glyph)
+                        row.addView(nameView)
+                        if (entry.isDirectory) {
+                            val arrow = TextView(ctx).apply {
+                                text = "›"
+                                textSize = 16f
+                                setTextColor(Color.parseColor("#8A97A3"))
+                                setPadding(dpToPx(6), 0, 0, 0)
+                            }
+                            row.addView(arrow)
+                        }
+                        listContainer.addView(row)
+                    }
+                }
+            }
+        }
+
+        backBtn.setOnClickListener {
+            if (stack.size > 1) {
+                stack.removeAt(stack.size - 1)
+                refresh()
+            }
+        }
+        openFmBtn.setOnClickListener {
+            val top = stack.lastOrNull() ?: return@setOnClickListener
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, top.first)
+            val folderLink = TaskbarLink(TaskbarLink.Kind.FOLDER, top.second, docUri.toString())
+            removeFolderBrowser()
+            openTaskbarLink(folderLink, anchor)
+        }
+
+        val pos = DesktopPrefs.taskbarPosition(this)
+        val barPx = dpToPx(DesktopPrefs.taskbarSizeDp(this, pos))
+        val params = WindowManager.LayoutParams(
+            dpToPx(340),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            when (pos) {
+                TaskbarPosition.BOTTOM -> {
+                    gravity = Gravity.BOTTOM or Gravity.START
+                    x = dpToPx(8)
+                    y = barPx + dpToPx(6)
+                }
+                TaskbarPosition.TOP -> {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = dpToPx(8)
+                    y = barPx + dpToPx(6)
+                }
+                TaskbarPosition.LEFT -> {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = barPx + dpToPx(6)
+                    y = dpToPx(8)
+                }
+            }
+        }
+        panel.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_OUTSIDE) {
+                removeFolderBrowser()
+                true
+            } else {
+                false
+            }
+        }
+
+        runCatching {
+            wm.addView(panel, params)
+            folderBrowserView = panel
+        }
+        refresh()
+    }
+
     private fun toggleStartMenu() {
         removeRecentsPanel()
+        removeFolderBrowser()
         if (startMenuView != null) {
             removeStartMenu()
             scheduleAutoHideCollapse()
@@ -1947,6 +2334,7 @@ class DesktopOverlayService : Service() {
         appContainer = null
         toolbarContainer = null
         toolbarSeparatorView = null
+        toolbarBoxesContainer = null
         taskbarLayoutParams = null
     }
 
